@@ -157,6 +157,7 @@ if LocalStorage ~=nil then
     print("clean caches...")
     LocalStorage.OrderCache={}
     LocalStorage.orderFilterCache={}
+    LocalStorage.orderFilterComplete={}
     LocalStorage.cacheVersion = cacheVersion
   end
 
@@ -165,6 +166,7 @@ if LocalStorage ~=nil then
     configDirty=true
     print("clean orders cache...")
     LocalStorage.OrderCache={}
+    LocalStorage.orderFilterComplete={}
   end
 
   if config.cleanFilterCache  then
@@ -938,6 +940,7 @@ function InitializeSession2 (protocol, bankCode, step, credentials, interactive)
           print("clean LocalStorage")
           LocalStorage.OrderCache={}
           LocalStorage.orderFilterCache={}
+          LocalStorage.orderFilterComplete={}
           LocalStorage.balancesByPeriod={}
         end
       end
@@ -1248,6 +1251,7 @@ function RefreshAccount (account, since)
       if k == 'resetCache' and v ~= LocalStorage.resetCache then
         LocalStorage.OrderCache={}
         LocalStorage.orderFilterCache={}
+        LocalStorage.orderFilterComplete={}
         LocalStorage.invalidCache={}
         LocalStorage.resetCache=v
         return {balance=0, transactions={[1]=
@@ -1313,10 +1317,12 @@ function RefreshAccount (account, since)
 
   if LocalStorage.loginCounter ~= LocalStorage.lastLoginCounter and not config.noRefresh then
 
-    html=connectShop("GET",baseurl)
-
-    -- Bestellungen
-    enterOrderList()
+    -- Bestellungen: the login normally ends on the order list, so only reload
+    -- homepage + order list when the current page is something else
+    if html == nil or html:xpath(const.xpathOrderMonthSelect):length() == 0 then
+      html=connectShop("GET",baseurl)
+      enterOrderList()
+    end
 
     if LocalStorage.OrderCache == nil then
       LocalStorage.OrderCache={}
@@ -1326,12 +1332,17 @@ function RefreshAccount (account, since)
       LocalStorage.orderFilterCache={}
     end
 
+    if LocalStorage.orderFilterComplete == nil then
+      LocalStorage.orderFilterComplete={}
+    end
+
     if LocalStorage.invalidCache == nil then
       LocalStorage.invalidCache={}
     end
 
     local orderFilterSelect=html:xpath(const.xpathOrderMonthSelect):children()
     local numbersOfNewOrders=0
+    local addedThisRun={}
     orderFilterSelect:each(function(index,element)
       local orderFilterVal=element:attr('value')
       local foundNewOrders=false
@@ -1341,22 +1352,34 @@ function RefreshAccount (account, since)
         html:xpath(const.xpathOrderMonthSelect):select(orderFilterVal)
         html=connectShop(html:xpath(const.xpathOrderMonthForm):submit())
 
+        -- Pages are newest first, so a filter that was listed to the end before
+        -- only gains orders at the top: stop at the first page without orders
+        -- that are new in this run. The flag is cleared while listing, so an
+        -- aborted listing is never mistaken for a complete one.
+        local wasComplete=LocalStorage.orderFilterComplete[orderFilterVal]
+        LocalStorage.orderFilterComplete[orderFilterVal]=nil
         local foundEnd=false
         repeat
+          local pageHasNew=false
           for k,v in pairs(getOrdersFromSummary(html)) do
             if LocalStorage.OrderCache[k]==nil then
               LocalStorage.OrderCache[k]=v
+              addedThisRun[k]=true
               foundNewOrders=true
               numbersOfNewOrders=numbersOfNewOrders+1
             end
+            if addedThisRun[k] then
+              pageHasNew=true
+            end
           end
           local nextPage=html:xpath('//li[contains(@class,"a-last")]/a[@href]')
-          if nextPage:text() ~= "" then
+          if nextPage:text() ~= "" and (pageHasNew or not wasComplete) then
             html=connectShop(nextPage:click())
           else
             foundEnd=true
           end
         until foundEnd
+        LocalStorage.orderFilterComplete[orderFilterVal]=true
         if not foundNewOrders then
           LocalStorage.orderFilterCache[orderFilterVal]=true
           --print("orderFilter="..orderFilterVal.." cached")

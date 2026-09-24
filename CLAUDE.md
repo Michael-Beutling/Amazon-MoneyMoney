@@ -129,5 +129,12 @@ repeat runs stay fast. detailsUrl built via const.orderDetailsUrl + code.
   A failed detail fetch (no `#orderDetails`) retries after 1, 2, 4 ... days
   (max 30, `order.detailsFailures`) instead of on every run
   (`test/test_smallfixes.lua`).
+- Order-list scan (2026-09): `RefreshAccount` reuses the order list the login
+  ended on (reloads homepage + list only if the current page has no time
+  filter). Paging stops at the first page without orders new in this run, but
+  only for filters listed to the end in an earlier run
+  (`LocalStorage.orderFilterComplete`, cleared with the order cache and while a
+  filter is being listed). Orders added earlier in the same run (last30 before
+  months-3) don't count as known. `test/test_pagination.lua`.
 - `test/selftest.lua` is stale (feeds an OLD-layout page to the new
   `getOrdersFromSummary`) and fails; `test/pages/` is gitignored personal data.
