@@ -23,8 +23,13 @@ the right module paths for you.
 ## Running the tests
 
 ```sh
-./test/run.sh test/selftest.lua     # sanity check: shim works (synthetic page)
+./test/run.sh test/selftest.lua     # shim + new-layout parsing (synthetic pages)
 ./test/run.sh test/test_parse.lua   # real tests against pages in test/pages/
+
+# behaviour tests, all synthetic (network stubbed)
+for t in test_rescan test_refresh test_refund test_smallfixes test_pagination test_attributes; do
+  ./test/run.sh test/$t.lua
+done
 ```
 
 `test/run.sh <script.lua>` just sets `PATH` + the luarocks 5.1 module paths and
@@ -60,7 +65,9 @@ scripts, Amazon is rendering it client-side and the plugin can't parse it as-is
   `loadPlugin(path, {unsigned=true})` gives the plugin the real `io` instead (it
   then reads/writes `amazon_orders.json` in the current directory).
 - `test_parse.lua` — the actual assertions over `test/pages/`.
-- `selftest.lua` — validates the shim against a synthetic page (no real data).
+- `selftest.lua` — validates the shim and the new-layout parsing (order-list
+  cards, detail page with quantity badge, coupon, nbsp totals, address) against
+  synthetic pages that mirror the real structure (no real data).
 - `skeleton.py` — stdlib-only HTML structure explorer; prints an indented tree of
   tags/classes/text, skipping `<script>`/`<style>` noise. Handy for
   reverse-engineering a new layout:

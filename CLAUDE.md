@@ -52,8 +52,10 @@ the MoneyMoney plugin contract.
   `unsigned=true`) and returns the env so tests can call its globals (e.g.
   `getOrdersFromSummary`). File-locals (`config`, `html`, `RegressionTest`)
   aren't reachable; see test_smallfixes.lua for workarounds.
-- `test/selftest.lua` — runs the real `getOrdersFromSummary` against a synthetic
-  OLD-layout page; passes. Proves the shim + sandbox loading works.
+- `test/selftest.lua` — runs the real `getOrdersFromSummary` + `getOrderDetails`
+  against synthetic NEW-layout list/detail pages (mirroring the structure below);
+  passes. Proves the shim + sandbox loading and the parsing work without
+  personal data.
 - `test/pages/` — drop saved raw HTML pages here (named per scenario).
 - The Lua file must stay single-file for MoneyMoney; the harness loads it and
   calls its global functions rather than modifying its structure.
@@ -143,5 +145,5 @@ repeat runs stay fast. detailsUrl built via const.orderDetailsUrl + code.
   resets OrderCache + orderFilterCache + orderFilterComplete.
   `test/test_attributes.lua`. `invalidCache`/`cleanInvalidCache` were never
   read and are gone.
-- `test/selftest.lua` is stale (feeds an OLD-layout page to the new
-  `getOrdersFromSummary`) and fails; `test/pages/` is gitignored personal data.
+- `test/pages/` is gitignored personal data; without it only `test_parse.lua`
+  can't run.
