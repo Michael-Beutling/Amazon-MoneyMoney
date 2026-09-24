@@ -46,10 +46,12 @@ the MoneyMoney plugin contract.
   paths and runs the script under luajit. Use this to run any harness script.
 - `test/mm_shim.lua` — emulates MoneyMoney's host: `HTML()` returning a
   NodeSet (array-like AND method-bearing) with `:xpath/:text/:attr/:each/`
-  `:length/:get/:children`, plus `loadPlugin(path)` which loads
-  `amazon-orders.lua` into a sandboxed env (stubs MM/JSON/LocalStorage/
-  Connection/WebBanking; io=nil so it behaves like the signed build) and
-  returns the env so tests can call its globals (e.g. `getOrdersFromSummary`).
+  `:length/:get/:children`, plus `loadPlugin(path[, {unsigned=true}])` which
+  loads `amazon-orders.lua` into a sandboxed env (stubs MM/JSON/LocalStorage/
+  Connection/WebBanking; io=nil so it behaves like the signed build, unless
+  `unsigned=true`) and returns the env so tests can call its globals (e.g.
+  `getOrdersFromSummary`). File-locals (`config`, `html`, `RegressionTest`)
+  aren't reachable; see test_smallfixes.lua for workarounds.
 - `test/selftest.lua` — runs the real `getOrdersFromSummary` against a synthetic
   OLD-layout page; passes. Proves the shim + sandbox loading works.
 - `test/pages/` — drop saved raw HTML pages here (named per scenario).

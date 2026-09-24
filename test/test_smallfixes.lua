@@ -5,6 +5,7 @@ package.path = "./test/?.lua;" .. package.path
 local mm = require("mm_shim")
 local env = mm.loadPlugin("amazon-orders.lua")
 local DAY = 24 * 60 * 60
+assert(env.io == nil, "default shim load behaves like the signed build (no io)")
 
 -- failed detail fetches back off 1, 2, 4 ... days (max 30), success resets
 do
@@ -71,8 +72,10 @@ end
 -- RegressionTest (debug builds) closes its files: with `transFile.close()`
 -- the call targets stdout instead, so the result file stays open and unflushed. It is
 -- file-local, so run it through RefreshAccount with debug on; the account
--- number is the file prefix of the master/result JSON files.
+-- number is the file prefix of the master/result JSON files. Needs an unsigned
+-- build (RegressionTest only runs when io exists).
 do
+  local env = mm.loadPlugin("amazon-orders.lua", {unsigned=true})
   local prefix = os.tmpname()
   local f = assert(io.open(prefix .. "_transactions_master.json", "wb")); f:write("{}"); f:close()
   env.LocalStorage = {getOrders={[prefix]=true}, loginCounter=1, lastLoginCounter=1, OrderCache={}}

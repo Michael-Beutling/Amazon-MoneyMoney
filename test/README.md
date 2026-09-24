@@ -57,6 +57,8 @@ scripts, Amazon is rendering it client-side and the plugin can't parse it as-is
   `:length/:get/:children`). `loadPlugin(path)` loads `amazon-orders.lua` into a
   sandbox (stubbing `MM`/`JSON`/`LocalStorage`/`Connection`/`WebBanking`; `io=nil`
   so it behaves like the signed build) and returns its environment table.
+  `loadPlugin(path, {unsigned=true})` gives the plugin the real `io` instead (it
+  then reads/writes `amazon_orders.json` in the current directory).
 - `test_parse.lua` — the actual assertions over `test/pages/`.
 - `selftest.lua` — validates the shim against a synthetic page (no real data).
 - `skeleton.py` — stdlib-only HTML structure explorer; prints an indented tree of

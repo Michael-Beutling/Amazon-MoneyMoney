@@ -127,8 +127,12 @@ end
 ----------------------------------------------------------------------
 -- Sandbox: load amazon-orders.lua with host globals stubbed, return its env
 -- so tests can call its global functions (getOrdersFromSummary, etc.).
+-- By default the plugin sees no `io` (like MoneyMoney's signed build: no config
+-- file, no debug log, no RegressionTest). Pass {unsigned=true} to give it the
+-- real `io`; it then reads/writes amazon_orders.json in the current directory.
 ----------------------------------------------------------------------
-function M.loadPlugin(path)
+function M.loadPlugin(path, opts)
+  opts = opts or {}
   local env = {}
 
   local MM = {
@@ -154,16 +158,21 @@ function M.loadPlugin(path)
     HTML = M.HTML,
     MM = MM,
     JSON = JSON,
-    LocalStorage = nil,             -- nil => top-level cache block is skipped
     Connection = function() error("Connection() not available offline") end,
     WebBanking = function() end,
     ProtocolWebBanking = "ProtocolWebBanking",
     AccountTypeOther = "AccountTypeOther",
     LoginFailed = "LoginFailed",
-    io = nil,                       -- nil => behaves like signed build (no fs)
     print = function(...) end,      -- silence plugin's load-time prints
   }
+  -- Globals the plugin must see as nil. A nil value in `overrides` would be the
+  -- same as no entry and fall through to the real _G, so list them separately.
+  local hidden = {
+    LocalStorage = true,            -- nil at load => top-level cache block is skipped
+    io = not opts.unsigned,         -- nil => behaves like the signed build (no fs)
+  }
   setmetatable(env, { __index = function(t, k)
+    if hidden[k] then return nil end
     local v = overrides[k]
     if v ~= nil then return v end
     return _G[k]
