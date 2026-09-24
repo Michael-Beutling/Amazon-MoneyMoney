@@ -1500,7 +1500,7 @@ function RefreshAccount (account, since)
     end
 
     -- makeBranch(order,{'returns',bookingDate,amount,purpose})
-    if order.returns ~= nil then
+    if order.returns ~= nil and not blackListOrders[orderCode] then
       for bookingDate,v in pairs(order.returns) do
         for amount,v in pairs(v) do
           for purpose,v in pairs(v) do

@@ -1,5 +1,6 @@
 -- Small robustness fixes: detail-fetch back-off, logout, legacy address
--- fallback scoping, blackListOrders not leaking as a global, RegressionTest.
+-- fallback scoping, blackListOrders not leaking as a global, blacklisted
+-- returns, RegressionTest.
 -- Run: test/run.sh test/test_smallfixes.lua
 package.path = "./test/?.lua;" .. package.path
 local mm = require("mm_shim")
@@ -67,6 +68,22 @@ do
   env.LocalStorage = {getOrders={normal=true}, loginCounter=1, lastLoginCounter=1, OrderCache={}}
   env.RefreshAccount({accountNumber="normal", owner="me"}, 0)
   assert(rawget(env, "blackListOrders") == nil, "blackListOrders must not be a global")
+end
+
+-- blacklisted orders book nothing, including returns cached by old versions
+do
+  local d = os.time{year=2025, month=12, day=20, hour=12}
+  env.LocalStorage = {getOrders={normal=true}, loginCounter=1, lastLoginCounter=1, OrderCache={
+    ["302-0000001-0000001"] = {orderCode="302-0000001-0000001", bookingDate=d, orderTotal=999, orderSum=999,
+      detailsDate=1e10, orderPositions={{purpose="Thing", amount=999, qty=1}},
+      refundTransactions={[d]={[999]={}}}, returns={[d]={[999]={["Thing"]={}}}}},
+  }}
+  local r = env.RefreshAccount({accountNumber="normal", owner="me",
+    attributes={blackListOrders="302-0000001-0000001"}}, 0)
+  for _, t in ipairs(r.transactions) do
+    assert(t.name ~= "302-0000001-0000001", "blacklisted order booked: " .. tostring(t.purpose))
+  end
+  assert(r.balance == 0, "blacklisted order not in balance")
 end
 
 -- RegressionTest (debug builds) closes its files: with `transFile.close()`
