@@ -463,14 +463,14 @@ function RegressionTest.run(transactions,regTestPre)
       debugBuffer.print("run regression test")
 
       local master=JSON(transFile:read('*all')):dictionary()
-      transFile.close()
+      transFile:close()
 
       for _,v in pairs(transactions) do
         v.amount=tostring(v.amount)
       end
       local transFile=io.open(regTestPre.."_transactions.json","wb")
       transFile:write(JSON():set(transactions):json())
-      transFile.close()
+      transFile:close()
 
       local differences={}
 
@@ -603,6 +603,7 @@ end
 -- @field #list<#orderPosition> orderPositions
 -- @field #boolean invalidArticles
 -- @field #number detailsDate
+-- @field #number detailsFailures  consecutive failed detail fetches (retry back-off)
 -- @field #string accountNumber
 -- @field #string endToEndReference
 
@@ -757,8 +758,8 @@ function getOrderaddress(orderDetails,order)
     end)
     if #parts == 0 then
       -- legacy layout fallback
-      local name=orderDetails:xpath('//div[contains(@class,"od-shipping-address-container")]//div[@class="a-row"]'):text()
-      local address=orderDetails:xpath('//div[contains(@class,"od-shipping-address-container")]//div[@class="displayAddressDiv"]'):text()
+      local name=orderDetails:xpath('.//div[contains(@class,"od-shipping-address-container")]//div[@class="a-row"]'):text()
+      local address=orderDetails:xpath('.//div[contains(@class,"od-shipping-address-container")]//div[@class="displayAddressDiv"]'):text()
       if name ~= '' then table.insert(parts,trim(name)) end
       if address ~= '' then table.insert(parts,trim(address)) end
     end
@@ -818,8 +819,13 @@ function getOrderDetails(order)
     getRefundFromDetails(orderDetails,order)
     getOrderaddress(orderDetails,order)
     order.detailsDate=getNextRescanDate(order)
+    order.detailsFailures=nil
   else
-    debugBuffer.print("getOrderDetails no details",order.orderCode)
+    -- no details (layout change, error page, order type without details): retry
+    -- after 1, 2, 4 ... days (max 30) instead of on every run
+    order.detailsFailures=(order.detailsFailures or 0)+1
+    order.detailsDate=os.time()+math.min(2^(order.detailsFailures-1),30)*24*60*60
+    debugBuffer.print("getOrderDetails no details",order.orderCode,order.detailsFailures)
   end
   debugBuffer.context=''
 end
@@ -1257,7 +1263,7 @@ function RefreshAccount (account, since)
     end
   end
 
-  blackListOrders={}
+  local blackListOrders={}
   for order in string.gmatch(config.blackListOrders, "[D0-9-]+") do
     print("blacklist order=",order)
     blackListOrders[order]=true
@@ -1641,11 +1647,9 @@ function EndSession ()
   -- Logout.
   if config.reallyLogout then
     local logoutElement=html:xpath('//a[contains(@id,"nav-item-signout") or contains(@href,"sign-out")]')
-    if logoutElement ~= nil then
+    if logoutElement:length() > 0 then
       print("Logout")
-      if logoutElement:click() ~= nil then
-        html= connectShop(logoutElement:click())
-      end
+      html= connectShop(logoutElement:click())
     else
       print("error: logout link not found")
     end

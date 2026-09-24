@@ -124,5 +124,8 @@ repeat runs stay fast. detailsUrl built via const.orderDetailsUrl + code.
   `const.rescanMaxAge` (1 year) get rescanned 90-180 days out; older ones get
   `const.neverRescan` (fetched once). `rescanOrder`/`resetCache` still force it.
   Tests: `test/test_rescan.lua`, `test/test_refresh.lua` (end-to-end, stubbed).
+  A failed detail fetch (no `#orderDetails`) retries after 1, 2, 4 ... days
+  (max 30, `order.detailsFailures`) instead of on every run
+  (`test/test_smallfixes.lua`).
 - `test/selftest.lua` is stale (feeds an OLD-layout page to the new
   `getOrdersFromSummary`) and fails; `test/pages/` is gitignored personal data.
