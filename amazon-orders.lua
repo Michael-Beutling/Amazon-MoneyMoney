@@ -40,7 +40,6 @@ local config={
   cleanCookies=false,
   cleanOrdersCache=false,
   cleanFilterCache=false,
-  cleanInvalidCache=false,
   noRefresh=false,
   debug=false,
   forceCaptcha=false,
@@ -151,13 +150,18 @@ else
 end
 
 
+-- forget all orders and which time filters were already listed
+function clearOrderCaches()
+  LocalStorage.OrderCache={}
+  LocalStorage.orderFilterCache={}
+  LocalStorage.orderFilterComplete={}
+end
+
 if LocalStorage ~=nil then
   if LocalStorage.cacheVersion ~= cacheVersion then
     configDirty=true
     print("clean caches...")
-    LocalStorage.OrderCache={}
-    LocalStorage.orderFilterCache={}
-    LocalStorage.orderFilterComplete={}
+    clearOrderCaches()
     LocalStorage.cacheVersion = cacheVersion
   end
 
@@ -174,13 +178,6 @@ if LocalStorage ~=nil then
     configDirty=true
     print("clean filter cache...")
     LocalStorage.orderFilterCache={}
-  end
-
-  if config.cleanInvalidCache  then
-    config.cleanInvalidCache=false
-    configDirty=true
-    print("clean invalid cache...")
-    LocalStorage.invalidCache={}
   end
 
   if config.cleanCookies then
@@ -533,9 +530,9 @@ function getDate(text)
   if day == nil then
     day,month,year=string.match(text,"(%d+)%s+([%S]+)%s+(%d+)")
   end
-  local month=const.str2date[month]
-  if month ~= nil then
-    return os.time({year=year,month=month,day=day})
+  local monthNumber=const.str2date[month]
+  if monthNumber ~= nil then
+    return os.time({year=year,month=monthNumber,day=day})
   end
   --error(text)
   return invalidDate -- error value
@@ -611,25 +608,27 @@ end
 
 --- @type totals
 -- @field  #number orderTotal Sum of order showed by Amazon
+-- @field  #number refund      sum of the "Erstattung" rows, nil if there are none
 
 --- @function  getTotalsFromDetails
 -- @return #totals
 --
-
-
-
 function getTotalsFromDetails(orderDetails)
   local totals={orderTotal=invalidPrice} --#totals
 
   -- 2024+ layout: order summary is a list of "od-line-item-row" rows; the grand
   -- total ("Gesamtsumme") is the bold row. Anchor on the label, fall back to the
-  -- last bold row so we stay robust to localized wording.
+  -- last bold row so we stay robust to localized wording. Refund rows
+  -- ("Summe der Erstattung") are collected separately so a refund can't be
+  -- taken for the grand total.
   local labelTotal=invalidPrice
   local lastBold=invalidPrice
   orderDetails:xpath('.//div[contains(@class,"od-line-item-row")]'):each(function(index,row)
     local label=row:xpath('.//*[contains(@class,"od-line-item-row-label")]'):text()
     local value=getPrice(row:xpath('.//*[contains(@class,"od-line-item-row-content")]'):text())
-    if value ~= invalidPrice and not label:find("Erstattung") then
+    if value ~= invalidPrice and label:find("Erstattung") then
+      totals.refund=(totals.refund or 0)+value
+    elseif value ~= invalidPrice then
       if label:find("Gesamtsumme") or label:find("Grand Total") then
         labelTotal=value
       end
@@ -698,26 +697,16 @@ function makeBranch(tree,branch)
   return temp
 end
 
---- @function getRefundFromDetails
+--- @function bookRefund
 -- 2024+ layout: a refunded/returned order keeps all items in the order summary
--- and adds a "Summe der Erstattung" row with the CUMULATIVE refunded amount.
--- Refunds already booked stay as they are (MoneyMoney has imported them); a
--- rescan only books the difference to the page's amount. There is no refund
--- date in the DOM, so the first refund is booked on the order date and later
--- changes on the day they are detected.
--- @param #table orderDetails
+-- and adds a "Summe der Erstattung" row with the CUMULATIVE refunded amount
+-- (totals.refund). Refunds already booked stay as they are (MoneyMoney has
+-- imported them); a rescan only books the difference to the page's amount.
+-- There is no refund date in the DOM, so the first refund is booked on the
+-- order date and later changes on the day they are detected.
 -- @param #order order
-function getRefundFromDetails(orderDetails,order)
-  local refund
-  orderDetails:xpath('.//div[contains(@class,"od-line-item-row")][.//*[contains(@class,"od-line-item-row-label")]]'):each(function(index,row)
-    local label=row:xpath('.//*[contains(@class,"od-line-item-row-label")]'):text()
-    if label:find("Erstattung") then
-      local amount=getPrice(row:xpath('.//*[contains(@class,"od-line-item-row-content")]'):text())
-      if amount ~= invalidPrice then
-        refund=(refund or 0)+amount
-      end
-    end
-  end)
+-- @param #number refund refunded amount shown on the page, nil if no refund row
+function bookRefund(order,refund)
   if refund == nil then
     -- no refund row: nothing refunded, or the row is missing; keep what we have
     return
@@ -818,7 +807,7 @@ function getOrderDetails(order)
       order.invalidArticles=nil
     end
 
-    getRefundFromDetails(orderDetails,order)
+    bookRefund(order,totals.refund)
     getOrderaddress(orderDetails,order)
     order.detailsDate=getNextRescanDate(order)
     order.detailsFailures=nil
@@ -893,24 +882,34 @@ function endsWith(string,ending)
   return string:sub(-#ending) == ending
 end
 
+--- @function applyAttribute
+-- Account attributes (MoneyMoney account settings, always strings) override
+-- config values of the same name (converted to the config's type) and string
+-- constants such as orderDetailsUrl.
+function applyAttribute(k,v)
+  print("attribut",k,v)
+  local kind=type(config[k])
+  if kind == 'boolean' then
+    config[k]= v == 'true'
+  elseif kind == 'number' and tonumber(v) ~= nil then
+    config[k]=tonumber(v)
+  elseif kind == 'string' then
+    config[k]=v
+  end
+  if config[k] ~= nil then
+    print("set config",k,"=",config[k])
+  end
+  if type(const[k]) == 'string' then
+    print("const k=",v)
+    const[k]=v
+  end
+end
+
 function InitializeSession2 (protocol, bankCode, step, credentials, interactive)
-  -- Login.
+  -- Login. Attributes are only passed to RefreshAccount; reuse the last ones.
   if type(LocalStorage.patcher) == 'table' then
     for k,v in pairs(LocalStorage.patcher) do
-      print("attribut",k,v)
-      if type(config[k]) == 'boolean' then
-        if v == 'true' then
-          print("set config",k,"= true")
-          config[k]=true
-        else
-          print("set config",k,"= false")
-          config[k]=false
-        end
-      end
-      if type(const[k]) == 'string' then
-        print("const k=",v)
-        const[k]=v
-      end
+      applyAttribute(k,v)
     end
   end
   if step==1 then
@@ -938,9 +937,7 @@ function InitializeSession2 (protocol, bankCode, step, credentials, interactive)
         local cleanLocalStorage=os.rename(temp,temp) and true or false
         if cleanLocalStorage then
           print("clean LocalStorage")
-          LocalStorage.OrderCache={}
-          LocalStorage.orderFilterCache={}
-          LocalStorage.orderFilterComplete={}
+          clearOrderCaches()
           LocalStorage.balancesByPeriod={}
         end
       end
@@ -1219,6 +1216,21 @@ function ListAccounts (knownAccounts)
   return accounts
 end
 
+--- @function addOrderTransaction
+-- Appends a transaction that belongs to an order (items, difference, contra,
+-- refunds, returns); carries the order's reference fields along.
+function addOrderTransaction(transactions,orderCode,order,amount,bookingDate,purpose)
+  table.insert(transactions,{
+    name=orderCode,
+    amount=amount,
+    bookingDate=bookingDate,
+    purpose=purpose,
+    endToEndReference=order.endToEndReference,
+    accountNumber=order.accountNumber,
+    bookingText=order.bookingText,
+  })
+end
+
 function RefreshAccount (account, since)
   local mixed=false
   local periodly=false
@@ -1229,30 +1241,10 @@ function RefreshAccount (account, since)
   if type(account.attributes) == 'table' then
     LocalStorage.patcher={}
     for k,v in pairs(account.attributes) do
-      print("attribut",k,v)
       LocalStorage.patcher[k]=v
-      if type(config[k]) == 'boolean' then
-        if v == 'true' then
-          print("set config",k,"= true")
-          config[k]=true
-        else
-          print("set config",k,"= false")
-          config[k]=false
-        end
-      end
-      if type(config[k]) == 'string' then
-        print("set config",k,v)
-        config[k]=v
-      end
-      if type(const[k]) == 'string' then
-        print("const k=",v)
-        const[k]=v
-      end
+      applyAttribute(k,v)
       if k == 'resetCache' and v ~= LocalStorage.resetCache then
-        LocalStorage.OrderCache={}
-        LocalStorage.orderFilterCache={}
-        LocalStorage.orderFilterComplete={}
-        LocalStorage.invalidCache={}
+        clearOrderCaches()
         LocalStorage.resetCache=v
         return {balance=0, transactions={[1]=
           {
@@ -1324,20 +1316,8 @@ function RefreshAccount (account, since)
       enterOrderList()
     end
 
-    if LocalStorage.OrderCache == nil then
-      LocalStorage.OrderCache={}
-    end
-
-    if LocalStorage.orderFilterCache == nil then
-      LocalStorage.orderFilterCache={}
-    end
-
-    if LocalStorage.orderFilterComplete == nil then
-      LocalStorage.orderFilterComplete={}
-    end
-
-    if LocalStorage.invalidCache == nil then
-      LocalStorage.invalidCache={}
+    for _,k in ipairs({'OrderCache','orderFilterCache','orderFilterComplete'}) do
+      LocalStorage[k]=LocalStorage[k] or {}
     end
 
     local orderFilterSelect=html:xpath(const.xpathOrderMonthSelect):children()
@@ -1464,41 +1444,18 @@ function RefreshAccount (account, since)
 
       if report then
         for index,position in pairs(order.orderPositions) do
-          table.insert(transactions,{
-            name=orderCode,
-            amount = position.amount/divisor*position.qty,
-            bookingDate = order.bookingDate+1,
-            purpose = MM.toEncoding(const.fixEncoding,position.purpose),
-            endToEndReference = order.endToEndReference,
-            accountNumber = order.accountNumber,
-            bookingText=order.bookingText,
-          })
+          addOrderTransaction(transactions,orderCode,order,position.amount/divisor*position.qty,
+            order.bookingDate+1,MM.toEncoding(const.fixEncoding,position.purpose))
         end
 
         if order.orderSum ~= order.orderTotal then
-          table.insert(transactions,{
-            name=orderCode,
-            amount = (order.orderTotal-order.orderSum)/divisor,
-            bookingDate = order.bookingDate,
-            purpose = const.differenceText,
-            endToEndReference = order.endToEndReference,
-            accountNumber = order.accountNumber,
-            bookingText=order.bookingText,
-          })
+          addOrderTransaction(transactions,orderCode,order,(order.orderTotal-order.orderSum)/divisor,
+            order.bookingDate,const.differenceText)
         end
 
         if mixed and order.orderTotal ~= 0 and not periodly then
-          if order.since >= since then
-            table.insert(transactions,{
-              name=orderCode,
-              amount = order.orderTotal/divisor*-1,
-              bookingDate = order.bookingDate,
-              purpose = const.contra..orderCode,
-              endToEndReference = order.endToEndReference,
-              accountNumber = order.accountNumber,
-              bookingText=order.bookingText,
-            })
-          end
+          addOrderTransaction(transactions,orderCode,order,order.orderTotal/divisor*-1,
+            order.bookingDate,const.contra..orderCode)
         end
       end
 
@@ -1529,26 +1486,12 @@ function RefreshAccount (account, since)
               end
             end
 
-            if v.since >= since then
-              table.insert(transactions,{
-                name=orderCode,
-                amount = amount/divisor*-1,
-                bookingDate = bookingDate,
-                purpose = const.refundTransaction..orderCode,
-                endToEndReference = order.endToEndReference,
-                accountNumber = order.accountNumber,
-                bookingText=order.bookingText,
-              })
+            if report then
+              addOrderTransaction(transactions,orderCode,order,amount/divisor*-1,
+                bookingDate,const.refundTransaction..orderCode)
               if mixed and not periodly then
-                table.insert(transactions,{
-                  name=orderCode,
-                  amount = amount/divisor,
-                  bookingDate = bookingDate,
-                  purpose = const.refundTransactionContra..orderCode,
-                  endToEndReference = order.endToEndReference,
-                  accountNumber = order.accountNumber,
-                  bookingText=order.bookingText,
-                })
+                addOrderTransaction(transactions,orderCode,order,amount/divisor,
+                  bookingDate,const.refundTransactionContra..orderCode)
               end
             end
           end
@@ -1568,24 +1511,10 @@ function RefreshAccount (account, since)
               v.since=now
             end
             if v.since >= since then
-              table.insert(transactions,{
-                name=orderCode,
-                amount = amount/divisor*-1,
-                bookingDate = bookingDate,
-                purpose = MM.toEncoding(const.fixEncoding,const.returnText..purpose),
-                endToEndReference = order.endToEndReference,
-                accountNumber = order.accountNumber,
-                bookingText=order.bookingText,
-              })
-              table.insert(transactions,{
-                name=orderCode,
-                amount = amount/divisor,
-                bookingDate = bookingDate,
-                purpose = MM.toEncoding(const.fixEncoding,const.returnTextContra..purpose),
-                endToEndReference = order.endToEndReference,
-                accountNumber = order.accountNumber,
-                bookingText=order.bookingText,
-              })
+              addOrderTransaction(transactions,orderCode,order,amount/divisor*-1,
+                bookingDate,MM.toEncoding(const.fixEncoding,const.returnText..purpose))
+              addOrderTransaction(transactions,orderCode,order,amount/divisor,
+                bookingDate,MM.toEncoding(const.fixEncoding,const.returnTextContra..purpose))
             end
           end
         end

@@ -29,8 +29,8 @@ the MoneyMoney plugin contract.
 - Pagination: `//li[contains(@class,"a-last")]/a[@href]` (in `RefreshAccount`).
 - `getOrdersFromSummary(html)` — list page → order codes (see "New layout").
 - `getOrderDetails(order)` — detail page `#orderDetails`, parsed by
-  `getTotalsFromDetails` / `getPositionsFromDetails` / `getRefundFromDetails` /
-  `getOrderaddress`; next rescan set by `getNextRescanDate`.
+  `getTotalsFromDetails` (grand total + refund rows, one pass) /
+  `getPositionsFromDetails` / `bookRefund` / `getOrderaddress`; next rescan set by `getNextRescanDate`.
 - Price/date/orderCode helpers: `getPrice`/`getDate`/`getQtyNew`/`getOrderCode`.
   Order-code regex: `[D%d]%d%d-%d%d%d%d%d%d%d-%d%d%d%d%d%d%d`.
   Prices: `(%d+),(%d%d)%s*€`, fallbacks `€(%d+),(%d%d)`, `EUR (%d+),(%d%d)`.
@@ -106,7 +106,7 @@ repeat runs stay fast. detailsUrl built via const.orderDetailsUrl + code.
   (set as const.orderDetailsUrl; legacy /gp/css/... paths 301-redirect here;
   overridable via the `orderDetailsUrl` account-settings attribute).
 - Refunds: 2024+ layout keeps all items in the summary and adds a
-  "Summe der Erstattung" od-line-item-row (cumulative). getRefundFromDetails
+  "Summe der Erstattung" od-line-item-row (cumulative). bookRefund
   books it as a refundTransaction on the ORDER date (no refund date is in the
   DOM). On rescan it only books the difference between the page amount and the
   refunds already stored (dated on detection day), so a grown refund isn't
@@ -136,5 +136,12 @@ repeat runs stay fast. detailsUrl built via const.orderDetailsUrl + code.
   (`LocalStorage.orderFilterComplete`, cleared with the order cache and while a
   filter is being listed). Orders added earlier in the same run (last30 before
   months-3) don't count as known. `test/test_pagination.lua`.
+- Shared helpers (2026-09): `applyAttribute(k,v)` applies one account attribute
+  (config of any type: boolean/number/string, plus string consts) for both
+  InitializeSession2 (from `LocalStorage.patcher`) and RefreshAccount;
+  `addOrderTransaction` builds every per-order transaction; `clearOrderCaches`
+  resets OrderCache + orderFilterCache + orderFilterComplete.
+  `test/test_attributes.lua`. `invalidCache`/`cleanInvalidCache` were never
+  read and are gone.
 - `test/selftest.lua` is stale (feeds an OLD-layout page to the new
   `getOrdersFromSummary`) and fails; `test/pages/` is gitignored personal data.
