@@ -23,22 +23,21 @@ the MoneyMoney plugin contract.
   is guarded on `io ~= nil`.
 
 ## Scraper architecture (where the layout-specific selectors live)
-- `enterOrderList()` (~L1094) — navigate to order history.
+- `enterOrderList()` — navigate to order history.
 - Time/year filter: `const.xpathOrderMonthForm` / `xpathOrderMonthSelect`
-  (`<select name="orderFilter|timeFilter">`) (~L91-92, L1574-1609).
-- Pagination: `//li[contains(@class,"a-last")]/a[@href]` (~L1596).
-- `getOrdersFromSummary(html)` (~L894) — order-list page → order boxes
-  (`#ordersContainer`/`.orders-content-container` → `.order` → `.order-info`).
-- `getOrderInfosFromSummaryHeader()` (~L600) — header values read from
-  `span.a-color-secondary.value` (3/4/5 = customer/business account shapes).
-- `getArticleFromShipment()` (~L716) — item rows `.a-fixed-left-grid-inner`,
-  qty `span.item-view-qty`.
-- `getOrderDetails(order)` (~L860) — detail page `#orderDetails`, subtotals
-  `#od-subtotals`, shipments `.a-box.shipment`, returns `#od-returns-panel`,
-  refund rows `.a-color-success`.
-- Price/date/qty/orderCode helpers: `getPrice`/`getDate`/`getQty`/`getOrderCode`
-  (~L530-586). Order-code regex: `[D%d]%d%d-%d%d%d%d%d%d%d-%d%d%d%d%d%d%d`.
-  Prices: new `€(%d+),(%d%d)`, old `EUR (%d+),(%d%d)`.
+  (`<select name="orderFilter|timeFilter">`), looped in `RefreshAccount`.
+- Pagination: `//li[contains(@class,"a-last")]/a[@href]` (in `RefreshAccount`).
+- `getOrdersFromSummary(html)` — list page → order codes (see "New layout").
+- `getOrderDetails(order)` — detail page `#orderDetails`, parsed by
+  `getTotalsFromDetails` / `getPositionsFromDetails` / `getRefundFromDetails` /
+  `getOrderaddress`; next rescan set by `getNextRescanDate`.
+- Price/date/orderCode helpers: `getPrice`/`getDate`/`getQtyNew`/`getOrderCode`.
+  Order-code regex: `[D%d]%d%d-%d%d%d%d%d%d%d-%d%d%d%d%d%d%d`.
+  Prices: `(%d+),(%d%d)%s*€`, fallbacks `€(%d+),(%d%d)`, `EUR (%d+),(%d%d)`.
+- The old-layout parsers (summary header, shipments, od-returns-panel) and the
+  message-center check were removed (2026-09). The `order.returns` booking block
+  in `RefreshAccount` stays only for orders cached by old versions; it can go
+  once `cacheVersion` is bumped.
 
 ## Offline test harness (built, working)
 - Runtime: LuaJIT 2.1 + xmlua (libxml2 binding), installed via Homebrew +
@@ -108,23 +107,19 @@ repeat runs stay fast. detailsUrl built via const.orderDetailsUrl + code.
   "Summe der Erstattung" od-line-item-row. getRefundFromDetails reads that amount
   and books it as a refundTransaction on the ORDER date (no refund date is in the
   DOM). getTotalsFromDetails skips "Erstattung" rows so a refund can't be taken
-  for the grand total. Legacy getReturnsFromDetails/getRefundTransActions
-  (od-returns-panel / a-color-success) are no longer called.
+  for the grand total.
 - Digital orders (D01-) and gift cards parse via the same generic detail path
   (no special URL); gift cards have no shippingAddress, which is fine.
 - STILL PENDING: business account (poNumber/orderedMerchant not wired) needs a
   sample; per-item partial refund detail; refund date approximated by order date.
 - Minor: address `<br>` between street and city yields "Musterstraße 1Musterstadt"
   (no space). Cosmetic (endToEndReference only).
-- FIXED (2026-07, from a user-reported MoneyMoney log): `getMessageList()`
-  (~L1086, checks Amazon's message center to flag orders needing a rescan)
-  crashed the whole run. New `/gp/message` layout no longer has the
-  `script[@type contains "a-state"]` it read the ajaxToken from, so
-  `ajaxToken` came back `nil` — but the old `if ajaxToken ~= "" then` check
-  let it fall through anyway into a hardcoded fallback URL that literally sent
-  `token=stateData.token` (a JS placeholder, never a real token) to
-  `/gp/msg/cntr/message-list/`. That 404'd, which the MoneyMoney host turns
-  into a fatal, run-aborting error. Fix: bail out and return no orders when
-  ajaxToken is missing, and removed the dead stateData.token fallback in
-  `getMessageListURL`/`getMessageURL`/`getMessageList` (it never worked).
-  Covered by `test/test_messagelist.lua`.
+- REMOVED (2026-09): the message-center check (`getMessageList`, used to flag
+  orders for rescan). The new `/gp/message` layout has no ajaxToken, so after
+  the 2026-07 crash fix it only cost a wasted request per run.
+- Rescan policy (2026-09, `getNextRescanDate`): orders younger than
+  `const.rescanMaxAge` (1 year) get rescanned 90-180 days out; older ones get
+  `const.neverRescan` (fetched once). `rescanOrder`/`resetCache` still force it.
+  Tests: `test/test_rescan.lua`, `test/test_refresh.lua` (end-to-end, stubbed).
+- `test/selftest.lua` is stale (feeds an OLD-layout page to the new
+  `getOrdersFromSummary`) and fails; `test/pages/` is gitignored personal data.
