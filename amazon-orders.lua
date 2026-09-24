@@ -697,26 +697,45 @@ end
 
 --- @function getRefundFromDetails
 -- 2024+ layout: a refunded/returned order keeps all items in the order summary
--- and adds a "Summe der Erstattung" row with the refunded amount. There is no
--- refund date in the DOM, so we book it on the order date (best available).
+-- and adds a "Summe der Erstattung" row with the CUMULATIVE refunded amount.
+-- Refunds already booked stay as they are (MoneyMoney has imported them); a
+-- rescan only books the difference to the page's amount. There is no refund
+-- date in the DOM, so the first refund is booked on the order date and later
+-- changes on the day they are detected.
 -- @param #table orderDetails
 -- @param #order order
 function getRefundFromDetails(orderDetails,order)
-  local bookingDate=order.bookingDate
-  if bookingDate == nil or bookingDate == invalidDate then
-    bookingDate=os.time()
-  end
+  local refund
   orderDetails:xpath('.//div[contains(@class,"od-line-item-row")][.//*[contains(@class,"od-line-item-row-label")]]'):each(function(index,row)
     local label=row:xpath('.//*[contains(@class,"od-line-item-row-label")]'):text()
     if label:find("Erstattung") then
       local amount=getPrice(row:xpath('.//*[contains(@class,"od-line-item-row-content")]'):text())
-      if amount ~= invalidPrice and amount > 0 then
-        makeBranch(order,{'refundTransactions',bookingDate,amount})
-        --debugBuffer.print("refund",order.orderCode,amount)
+      if amount ~= invalidPrice then
+        refund=(refund or 0)+amount
       end
     end
   end)
-  return
+  if refund == nil then
+    -- no refund row: nothing refunded, or the row is missing; keep what we have
+    return
+  end
+
+  local booked=0
+  for _,amounts in pairs(order.refundTransactions or {}) do
+    for amount in pairs(amounts) do
+      booked=booked+amount
+    end
+  end
+  if refund == booked then
+    return
+  end
+
+  local bookingDate=order.bookingDate
+  if booked ~= 0 or bookingDate == nil or bookingDate == invalidDate then
+    bookingDate=os.time()
+  end
+  makeBranch(order,{'refundTransactions',bookingDate,refund-booked})
+  --debugBuffer.print("refund",order.orderCode,refund,booked)
 end
 
 

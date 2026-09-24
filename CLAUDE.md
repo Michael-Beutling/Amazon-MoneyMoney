@@ -104,10 +104,13 @@ repeat runs stay fast. detailsUrl built via const.orderDetailsUrl + code.
   (set as const.orderDetailsUrl; legacy /gp/css/... paths 301-redirect here;
   overridable via the `orderDetailsUrl` account-settings attribute).
 - Refunds: 2024+ layout keeps all items in the summary and adds a
-  "Summe der Erstattung" od-line-item-row. getRefundFromDetails reads that amount
-  and books it as a refundTransaction on the ORDER date (no refund date is in the
-  DOM). getTotalsFromDetails skips "Erstattung" rows so a refund can't be taken
-  for the grand total.
+  "Summe der Erstattung" od-line-item-row (cumulative). getRefundFromDetails
+  books it as a refundTransaction on the ORDER date (no refund date is in the
+  DOM). On rescan it only books the difference between the page amount and the
+  refunds already stored (dated on detection day), so a grown refund isn't
+  counted twice and already-imported refunds stay put (test/test_refund.lua).
+  A missing refund row leaves stored refunds untouched. getTotalsFromDetails
+  skips "Erstattung" rows so a refund can't be taken for the grand total.
 - Digital orders (D01-) and gift cards parse via the same generic detail path
   (no special URL); gift cards have no shippingAddress, which is fine.
 - STILL PENDING: business account (poNumber/orderedMerchant not wired) needs a
