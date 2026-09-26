@@ -30,7 +30,6 @@ local webCacheHit=false
 local webCacheState='start'
 local invalidPrice=1e99
 local invalidDate=1e99
-local invalidQty=1e99
 local cacheVersion=11
 local debugBuffer={context=''}
 local webCacheLastId=nil
@@ -41,7 +40,6 @@ local config={
   cleanCookies=false,
   cleanOrdersCache=false,
   cleanFilterCache=false,
-  cleanInvalidCache=false,
   noRefresh=false,
   debug=false,
   forceCaptcha=false,
@@ -55,6 +53,11 @@ local const={
   regexOrderCodeNew="([D%d]%d%d%-%d%d%d%d%d%d%d%-%d%d%d%d%d%d%d)",
   regexPriceOld="EUR%s+(%d+),(%d%d)",
   regexPriceNew="€(%d+),(%d%d)",
+  -- 2024+ layout writes the currency after the amount, e.g. "169,98€" / "0,00 €"
+  regexPriceEur="(%d+),(%d%d)%s*€",
+  -- order details page; the order code is appended. The legacy /gp/css/... paths
+  -- 301-redirect here. Overridable via the orderDetailsUrl account-setting.
+  orderDetailsUrl="/your-orders/order-details?orderID=",
   str2date = {
     Januar=1,
     January=1,
@@ -93,7 +96,11 @@ local const={
   orderListLink='/gp/your-account/order-history?unifiedOrders=1',
   monthlyContra="monthy contra",
   yearlyContra="yearly contra",
-  daysByMonth={31,28,31,30,31,30,31,31,30,31,30,31}
+  daysByMonth={31,28,31,30,31,30,31,31,30,31,30,31},
+  -- orders older than this (seconds) are no longer rescanned
+  rescanMaxAge=365*24*60*60,
+  -- detailsDate for orders that never need a rescan (year 9999, stays a plain integer)
+  neverRescan=253402300799,
 }
 
 function mergeConfig(default,read)
@@ -143,12 +150,18 @@ else
 end
 
 
+-- forget all orders and which time filters were already listed
+function clearOrderCaches()
+  LocalStorage.OrderCache={}
+  LocalStorage.orderFilterCache={}
+  LocalStorage.orderFilterComplete={}
+end
+
 if LocalStorage ~=nil then
   if LocalStorage.cacheVersion ~= cacheVersion then
     configDirty=true
     print("clean caches...")
-    LocalStorage.OrderCache={}
-    LocalStorage.orderFilterCache={}
+    clearOrderCaches()
     LocalStorage.cacheVersion = cacheVersion
   end
 
@@ -157,6 +170,7 @@ if LocalStorage ~=nil then
     configDirty=true
     print("clean orders cache...")
     LocalStorage.OrderCache={}
+    LocalStorage.orderFilterComplete={}
   end
 
   if config.cleanFilterCache  then
@@ -164,13 +178,6 @@ if LocalStorage ~=nil then
     configDirty=true
     print("clean filter cache...")
     LocalStorage.orderFilterCache={}
-  end
-
-  if config.cleanInvalidCache  then
-    config.cleanInvalidCache=false
-    configDirty=true
-    print("clean invalid cache...")
-    LocalStorage.invalidCache={}
   end
 
   if config.cleanCookies then
@@ -196,10 +203,12 @@ if debug ~= nil then
 end
 local baseurl='https://www'..const.domain
 
-WebBanking{version  = 1.23,
+-- NOTE: version must be a Lua number (no letters). To mark this as an
+-- unofficial build the "(beta)" tag is added to the description instead.
+WebBanking{version  = 1.24,
   url         = baseurl,
   services    = const.services,
-  description = const.description}
+  description = const.description.." (beta)"}
 
 function debugBuffer.tablePrint(tbl)
   local t={}
@@ -217,7 +226,6 @@ function debugBuffer.print(...)
   if debugBuffer.context == nil then
     debugBuffer.context=''
   end
-  --local args={debugBuffer.getStack(),debugBuffer.context}
   local args={debugBuffer.context}
   for _,v in pairs({...}) do
     local n
@@ -229,19 +237,6 @@ function debugBuffer.print(...)
     table.insert(args,n)
   end
   table.insert(debugBuffer,table.concat(args," "))
-end
-
-function debugBuffer.getStack(skip)
-  local stack={}
-  if skip== nil then
-    skip=3
-  end
-  while debug.getinfo(skip) ~= nil do
-    table.insert(stack,debug.getinfo(skip).name)
-    skip=skip+1
-  end
-
-  return(table.concat(stack,"#"))
 end
 
 function debugBuffer.flush()
@@ -467,14 +462,14 @@ function RegressionTest.run(transactions,regTestPre)
       debugBuffer.print("run regression test")
 
       local master=JSON(transFile:read('*all')):dictionary()
-      transFile.close()
+      transFile:close()
 
       for _,v in pairs(transactions) do
         v.amount=tostring(v.amount)
       end
       local transFile=io.open(regTestPre.."_transactions.json","wb")
       transFile:write(JSON():set(transactions):json())
-      transFile.close()
+      transFile:close()
 
       local differences={}
 
@@ -535,9 +530,9 @@ function getDate(text)
   if day == nil then
     day,month,year=string.match(text,"(%d+)%s+([%S]+)%s+(%d+)")
   end
-  local month=const.str2date[month]
-  if month ~= nil then
-    return os.time({year=year,month=month,day=day})
+  local monthNumber=const.str2date[month]
+  if monthNumber ~= nil then
+    return os.time({year=year,month=monthNumber,day=day})
   end
   --error(text)
   return invalidDate -- error value
@@ -547,9 +542,15 @@ function getPrice(text)
   if type(text)~='string' then
     return invalidPrice
   end
-  local amountHigh,amountLow=string.match(text:gsub("%.",""),const.regexPriceNew)
+  -- normalize non-breaking spaces (UTF-8 \194\160 and latin1 \160) to plain
+  -- spaces so "%s" matches between amount and currency, then drop thousands dots
+  local stripped=text:gsub("\194\160"," "):gsub("\160"," "):gsub("%.","")
+  local amountHigh,amountLow=string.match(stripped,const.regexPriceEur)
   if amountHigh == nil or amountLow == nil then
-    amountHigh,amountLow=string.match(text:gsub("%.",""),const.regexPriceOld)
+    amountHigh,amountLow=string.match(stripped,const.regexPriceNew)
+  end
+  if amountHigh == nil or amountLow == nil then
+    amountHigh,amountLow=string.match(stripped,const.regexPriceOld)
   end
   --debugBuffer.print(text,amountHigh,amountLow)
   if amountHigh == nil or amountLow == nil then
@@ -558,23 +559,25 @@ function getPrice(text)
   return amountHigh*100+amountLow
 end
 
-function getQty(text)
+function trim(text)
   if type(text)~='string' then
-    return invalidQty
+    return ''
   end
-  local qty=tonumber(text)
-  if qty>0 then
-    return qty
-  end
-  return invalidQty
+  return (text:gsub('^%s+',''):gsub('%s+$',''):gsub('%s+',' '))
 end
 
-function getQtyFromElement(element)
-  local qty=1
-  if nodeExists(element,'.//span[contains(@class,"item-view-qty")]') then
-    qty=getQty(element:xpath('.//span[contains(@class,"item-view-qty")]'):text())
+-- 2024+ detail layout: the quantity component is empty for single items and
+-- holds a number (or "Menge: n") otherwise.
+function getQtyNew(text)
+  local n=tonumber((text or ''):match('%d+'))
+  if n ~= nil and n > 0 then
+    return n
   end
-  return qty
+  return 1
+end
+
+function buildDetailsUrl(orderCode)
+  return const.orderDetailsUrl..orderCode
 end
 
 function getOrderCode(text)
@@ -583,87 +586,6 @@ function getOrderCode(text)
   end
   local orderCode=string.match(text,const.regexOrderCodeNew)
   return orderCode
-end
-
-function nodeExists(element,xpath)
-  return element:xpath(xpath)[1] ~= nil
-end
-
-function getLastElementText(html,...)
-  local elements=html:xpath(table.concat({...}))
-  if elements:length() == 0 then
-    return ''
-  end
-  return elements:get(elements:length()):text()
-end
-
-function getOrderInfosFromSummaryHeader(orderInfo,order)
-  if orderInfo:text() == "" then
-    return false
-  end
-
-  local headData={}
-
-  orderInfo:xpath('.//span[contains(@class,"a-color-secondary") and contains(@class,"value")]'):each(function(index,element)
-    headData[index]=element:text()
-  end)
-
-  if #headData == 3 then
-    -- customer account
-    order.orderCode=getOrderCode(headData[3])
-    debugBuffer.context=order.orderCode
-    order.bookingDate=getDate(headData[1])
-    order.orderTotal=getPrice(headData[2])
-  elseif #headData == 4 then
-    -- business account
-    order.orderCode=getOrderCode(headData[4])
-    debugBuffer.context=order.orderCode
-    order.bookingDate=getDate(headData[1])
-    order.accountNumber=headData[2]
-    order.orderTotal=getPrice(headData[3])
-  elseif #headData == 5 then
-    -- business account
-    order.orderCode=getOrderCode(headData[5])
-    debugBuffer.context=order.orderCode
-    order.bookingDate=getDate(headData[1])
-    order.accountNumber=headData[2]
-    order.bookingText=headData[4]
-    order.orderTotal=getPrice(headData[3])
-  else
-    debugBuffer.print("unkown elements",table.concat(headData,"#"))
-    return false
-  end
-
-  -- only business accounts
-  local endToEndReference=orderInfo:xpath('.//div[contains(@class,"placed-by")]//span[contains(@class,"trigger-text")]'):text()
-  if endToEndReference ~= '' then
-    order.endToEndReference=endToEndReference
-  end
-
-  if order.bookingDate == invalidDate then
-    debugBuffer.print("getOrderInfosFromSummaryHeader invalidDate")
-    order.orderCode=nil
-  end
-
-  if order.orderTotal == invalidPrice then
-    debugBuffer.print("getOrderInfosFromSummaryHeader invalidPrice")
-    order.orderCode=nil
-  end
-
-  order.detailsUrl=orderInfo:xpath('.//a[contains(@class,"a-link-normal") and contains(@href,"/order-details/")]'):attr('href')
-  if order.detailsUrl == "" then
-    order.digitalUrl=orderInfo:xpath('.//a[contains(@class,"a-link-normal") and contains(@href,"/digital/")]'):attr('href')
-    if order.digitalUrl == "" then
-      debugBuffer.print("getOrderInfosFromSummaryHeader nodetails")
-      order.orderCode=nil
-    end
-  end
-
-  return order.orderCode ~= nil
-end
-
-function isShipmentShorted(shipment)
-  return shipment:xpath('.//a[contains(@href,"/order-details/")]'):length() ~= 0
 end
 
 --- @type orderPosition
@@ -675,87 +597,87 @@ end
 -- @field #string orderCode
 -- @field #number totalSum
 -- @field #number orderTotal   total from header
--- @field #number refund       sum of refund from header
 -- @field #number bookingDate  date of order
 -- @field #string detailsUrl
--- @field #string digitalUrl
 -- @field #list<#orderPosition> orderPositions
 -- @field #boolean invalidArticles
 -- @field #number detailsDate
+-- @field #number detailsFailures  consecutive failed detail fetches (retry back-off)
 -- @field #string accountNumber
 -- @field #string endToEndReference
 
 --- @type totals
 -- @field  #number orderTotal Sum of order showed by Amazon
--- @field  #number refund amount of refund showed by Amazon
+-- @field  #number refund      sum of the "Erstattung" rows, nil if there are none
 
 --- @function  getTotalsFromDetails
 -- @return #totals
 --
-
-
-
 function getTotalsFromDetails(orderDetails)
-  local totals={} --#totals
+  local totals={orderTotal=invalidPrice} --#totals
 
-  local xPathPrefix=('//div[contains(@id,"od-subtotals")]//div[contains(@class,"a-span-last")]//')
-  totals.orderTotal=getPrice(getLastElementText(orderDetails,xPathPrefix,'span[contains(@class,"a-color-base") and contains(@class,"a-text-bold")]'))
-  totals.refund=getPrice(getLastElementText(orderDetails,xPathPrefix,'span[contains(@class,"a-color-success") and contains(@class,"a-text-bold")]'))
-  if totals.refund ==invalidPrice then
-    totals.refund=0
+  -- 2024+ layout: order summary is a list of "od-line-item-row" rows; the grand
+  -- total ("Gesamtsumme") is the bold row. Anchor on the label, fall back to the
+  -- last bold row so we stay robust to localized wording. Refund rows
+  -- ("Summe der Erstattung") are collected separately so a refund can't be
+  -- taken for the grand total.
+  local labelTotal=invalidPrice
+  local lastBold=invalidPrice
+  orderDetails:xpath('.//div[contains(@class,"od-line-item-row")]'):each(function(index,row)
+    local label=row:xpath('.//*[contains(@class,"od-line-item-row-label")]'):text()
+    local value=getPrice(row:xpath('.//*[contains(@class,"od-line-item-row-content")]'):text())
+    if value ~= invalidPrice and label:find("Erstattung") then
+      totals.refund=(totals.refund or 0)+value
+    elseif value ~= invalidPrice then
+      if label:find("Gesamtsumme") or label:find("Grand Total") then
+        labelTotal=value
+      end
+      if row:xpath('.//*[contains(@class,"a-text-bold")]'):length() > 0 then
+        lastBold=value
+      end
+    end
+  end)
+  if labelTotal ~= invalidPrice then
+    totals.orderTotal=labelTotal
+  elseif lastBold ~= invalidPrice then
+    totals.orderTotal=lastBold
   end
+
   return totals
 
 end
 
---- @function  getArticleFromShipment
--- @param #string shipment
+--- @function getPositionsFromDetails
+-- 2024+ layout: each purchased item is a "purchasedItemsRightGrid" block holding
+-- data-component itemTitle / unitPrice / quantity. Fills order.orderPositions
+-- and order.orderSum.
+-- @param #table orderDetails
 -- @param #order order
--- @param #boolean doInsert
--- @return
-function getArticleFromShipment(shipment,order,doInsert)
-  doInsert=doInsert ~= false
-
-  local refund=invalidPrice
-  local refundText=shipment:xpath('.//div[contains(@class,"actions")]'):text()
-  if refundText ~=""then
-    refund=getPrice(refundText)
-    --debugBuffer.print("action",order.orderCode,doInsert,refund)
-  end
-
-  shipment:xpath('.//div[contains(@class,"a-fixed-left-grid-inner")]'):each(function(index,article)
-    local purpose
-    local amount=invalidPrice
-    local qty=getQtyFromElement(article)
-    article:xpath('.//div[contains(@class,"a-row")]'):each(function(index,row)
-      if purpose==nil then
-        purpose=row:text()
-      else
-        local price=getPrice(row:text())
-        if price~=invalidPrice and amount == invalidPrice then
-          amount=price
-        end
-      end
-    end) -- row
-    if order.digitalUrl ~= nil then
-      amount=order.orderTotal
-      --debugBuffer.print(amount,purpose,qty)
+function getPositionsFromDetails(orderDetails,order)
+  order.orderPositions={}
+  order.orderSum=0
+  orderDetails:xpath('.//*[@data-component="purchasedItemsRightGrid"]'):each(function(index,item)
+    local purpose=trim(item:xpath('.//*[@data-component="itemTitle"]'):text())
+    local priceText=item:xpath('.//*[@data-component="unitPrice"]//*[contains(@class,"a-offscreen")]'):text()
+    if priceText == '' then
+      priceText=item:xpath('.//*[@data-component="unitPrice"]'):text()
     end
-    if purpose~= nil and amount ~=invalidPrice and qty~= invalidQty then
-      if doInsert then
-        table.insert(order.orderPositions,{purpose=purpose,amount=amount,qty=qty})
-        order.orderSum=order.orderSum+amount*qty
-      end
-      if refund~=invalidPrice then
-        order.orderPositions[#order.orderPositions].refund=refund
-        refund=invalidPrice
-        --debugBuffer.print("refunded",order)
-      end
+    local amount=getPrice(priceText)
+    -- quantity (>1) is shown as a badge over the item image (od-item-view-qty)
+    -- in the enclosing item container, NOT in the (empty) quantity component.
+    local qtyText=item:xpath('ancestor::div[contains(concat(" ",normalize-space(@class)," ")," a-fixed-left-grid-inner ")][1]//div[contains(@class,"od-item-view-qty")]'):text()
+    if qtyText == '' then
+      qtyText=item:xpath('.//*[@data-component="quantity"]'):text()
+    end
+    local qty=getQtyNew(qtyText)
+    if purpose ~= '' and amount ~= invalidPrice then
+      table.insert(order.orderPositions,{purpose=purpose,amount=amount,qty=qty})
+      order.orderSum=order.orderSum+amount*qty
     else
       order.invalidArticles=true
-      --debugBuffer.print("invalid article",order.orderCode,amount,qty)
+      --debugBuffer.print("invalid article",order.orderCode,purpose,amount,qty)
     end
-  end) -- article
+  end)
 end
 
 --- @function makeBranch
@@ -775,58 +697,37 @@ function makeBranch(tree,branch)
   return temp
 end
 
---- @type returned
---  @field #number amount
---  @number #number bookingDate
-
---- @function getReturnsFromDetails
--- @param #table orderDetails
+--- @function bookRefund
+-- 2024+ layout: a refunded/returned order keeps all items in the order summary
+-- and adds a "Summe der Erstattung" row with the CUMULATIVE refunded amount
+-- (totals.refund). Refunds already booked stay as they are (MoneyMoney has
+-- imported them); a rescan only books the difference to the page's amount.
+-- There is no refund date in the DOM, so the first refund is booked on the
+-- order date and later changes on the day they are detected.
 -- @param #order order
--- @return
+-- @param #number refund refunded amount shown on the page, nil if no refund row
+function bookRefund(order,refund)
+  if refund == nil then
+    -- no refund row: nothing refunded, or the row is missing; keep what we have
+    return
+  end
 
-function getReturnsFromDetails(orderDetails,order)
-  orderDetails:xpath('//div[contains(@id,"od-returns-panel")]//div[contains(@class,"a-box-inner")]'):each(function(index,returnedShipments)
-    -- debugBuffer.print(order.orderCode)
-    local bookingDate=getDate(returnedShipments:xpath('.//div[@class="a-row a-spacing-base"]'):text())
-
-    if bookingDate ~= invalidDate then
-      returnedShipments:xpath('.//div[contains(@class,"a-row")and contains(@class,"a-spacing-mini")]'):each(function(index,returnedItems)
-        local purpose
-        local amount=invalidPrice
-        returnedItems:xpath('.//div[contains(@class,"a-row")]'):each(function(index,row)
-          if purpose==nil then
-            purpose=row:text()
-          else
-            local price=getPrice(row:text())
-            if price~=invalidPrice then
-              amount=price
-            end
-          end
-        end) -- row
-        if amount ~=invalidPrice and bookingDate ~=invalidDate then
-          makeBranch(order,{'returns',bookingDate,amount,purpose})
-          -- debugBuffer.print(order.returns)
-        end
-      end)
+  local booked=0
+  for _,amounts in pairs(order.refundTransactions or {}) do
+    for amount in pairs(amounts) do
+      booked=booked+amount
     end
-  end)
-  return
-end
+  end
+  if refund == booked then
+    return
+  end
 
---- @function getRefundTransActions
--- @param  #table orderDetails
--- @param #order order
--- @return
---
-function getRefundTransActions(orderDetails,order)
-  orderDetails:xpath('.//div[contains(@class,"a-box") and contains(@class,"a-last")]//div[contains(@class,"a-row") and contains(@class,"a-color-success")]'):each(function(index,transaction)
-    local bookingDate=getDate(transaction:text())
-    local amount=getPrice(transaction:text())
-    if bookingDate ~= invalidDate and amount ~= invalidPrice  then
-      makeBranch(order,{'refundTransactions',bookingDate,amount})
-    end
-  end)
-  return
+  local bookingDate=order.bookingDate
+  if booked ~= 0 or bookingDate == nil or bookingDate == invalidDate then
+    bookingDate=os.time()
+  end
+  makeBranch(order,{'refundTransactions',bookingDate,refund-booked})
+  --debugBuffer.print("refund",order.orderCode,refund,booked)
 end
 
 
@@ -838,237 +739,114 @@ end
 
 function getOrderaddress(orderDetails,order)
   if order.endToEndReference == nil then
-    local name=orderDetails:xpath('//div[contains(@class,"od-shipping-address-container")]//div[@class="a-row"]'):text()
-    local address=orderDetails:xpath('//div[contains(@class,"od-shipping-address-container")]//div[@class="displayAddressDiv"]'):text()
-
-    if name ~='' and address ~= '' then
-      name=name.." "..address
-    elseif name == '' then
-      name=address
+    -- 2024+ layout: shippingAddress component, address split over <li> items.
+    local parts={}
+    orderDetails:xpath('.//*[@data-component="shippingAddress"]//li'):each(function(index,li)
+      local t=trim(li:text())
+      if t ~= '' then
+        table.insert(parts,t)
+      end
+    end)
+    if #parts == 0 then
+      -- legacy layout fallback
+      local name=orderDetails:xpath('.//div[contains(@class,"od-shipping-address-container")]//div[@class="a-row"]'):text()
+      local address=orderDetails:xpath('.//div[contains(@class,"od-shipping-address-container")]//div[@class="displayAddressDiv"]'):text()
+      if name ~= '' then table.insert(parts,trim(name)) end
+      if address ~= '' then table.insert(parts,trim(address)) end
     end
-
-    if name ~= '' then
-      order.endToEndReference=name
+    if #parts > 0 then
+      order.endToEndReference=table.concat(parts," ")
     end
   end
 end
 
+--- @function getNextRescanDate
+-- Recent orders can still change (returns, refunds), so they are rescanned at a
+-- random point 90-180 days from now to spread the load. Orders older than
+-- const.rescanMaxAge are settled and never rescanned automatically
+-- (rescanOrder / resetCache still force a rescan).
+-- @param #order order
+-- @return #number
+function getNextRescanDate(order)
+  local now=os.time()
+  if order.bookingDate ~= nil and order.bookingDate < now-const.rescanMaxAge then
+    return const.neverRescan
+  end
+  return now+math.floor((math.random()*90+90)*24*60*60)
+end
+
 --- @function getOrderDetails
+-- Fetches and parses an order's "Bestelldetails" page (2024+ layout). The order
+-- list no longer exposes per-order data (the cards are client-side encrypted),
+-- so the details page is the source of truth for date, total, items and address.
 -- @param #order order
 -- @return
 --
 function getOrderDetails(order)
   debugBuffer.context=order.orderCode
-  if order.detailsUrl ~= "" then
-    --debugBuffer.print("getOrderDetails")
-    local html=connectShopWithCheck("GET",order.detailsUrl)
-    local orderDetails=html:xpath('//div[contains(@id,"orderDetails")]')
-    if orderDetails:text() ~="" then
-      local totals=getTotalsFromDetails(html)
-      --debugBuffer.print("total error",order.orderCode,"order",order.orderTotal , "totals",totals.orderTotal)
-      local doInsert=#order.orderPositions == 0
-      if doInsert then
-        order.orderSum=0
-      end
-      local shipments=orderDetails:xpath('.//div[contains(concat(" ", normalize-space(@class), " "), " a-box shipment ")]')
-      if shipments:text()=='' then
-        shipments=orderDetails:xpath('./div[contains(concat(" ", normalize-space(@class), " "), " a-box ")]')
-      end
-      shipments:each( function(index,shipment)
-        getArticleFromShipment(shipment,order,doInsert)
-      end)
-      getReturnsFromDetails(orderDetails,order)
-      getRefundTransActions(orderDetails,order)
-      getOrderaddress(orderDetails,order)
-      order.detailsDate=os.time()+math.floor((math.random()*90+90)*24*60*60) -- distribute rescans randomly in future
-    else
-      debugBuffer.print("getOrderDetails no details",order.orderCode)
+  if order.detailsUrl == nil or order.detailsUrl == "" then
+    order.detailsUrl=buildDetailsUrl(order.orderCode)
+  end
+  local html=connectShopWithCheck("GET",order.detailsUrl)
+  local orderDetails=html:xpath('//div[contains(@id,"orderDetails")]')
+  if orderDetails:text() ~= "" then
+    local date=getDate(orderDetails:xpath('.//*[@data-component="orderDate"]'):text())
+    if date ~= invalidDate then
+      order.bookingDate=date
     end
+
+    local totals=getTotalsFromDetails(orderDetails)
+    if totals.orderTotal ~= invalidPrice then
+      order.orderTotal=totals.orderTotal
+    end
+
+    getPositionsFromDetails(orderDetails,order)
+    if order.invalidArticles ~= nil then
+      order.orderPositions={}
+      order.orderSum=0
+      order.invalidArticles=nil
+    end
+
+    bookRefund(order,totals.refund)
+    getOrderaddress(orderDetails,order)
+    order.detailsDate=getNextRescanDate(order)
+    order.detailsFailures=nil
   else
-    -- no handling for digital orders
-    order.detailsDate=os.time()+math.floor((math.random()*90+90)*24*60*60) -- distribute rescans in future
+    -- no details (layout change, error page, order type without details): retry
+    -- after 1, 2, 4 ... days (max 30) instead of on every run
+    order.detailsFailures=(order.detailsFailures or 0)+1
+    order.detailsDate=os.time()+math.min(2^(order.detailsFailures-1),30)*24*60*60
+    debugBuffer.print("getOrderDetails no details",order.orderCode,order.detailsFailures)
   end
   debugBuffer.context=''
 end
 
+--- @function getOrdersFromSummary
+-- 2024+ layout: order cards (div.order-card) carry the order code in their
+-- data-csa-c-slot-id attribute even though the card body is encrypted. We only
+-- enumerate the codes here; getOrderDetails fills in everything else.
 function getOrdersFromSummary(html)
   local orders={}
-  html:xpath('//div[contains(@id,"ordersContainer") or contains(@class,"orders-content-container")]//div[contains(@class," order") and  .//div[contains(@class," order-info")]]'):each(function(index,orderBox)
-    local orderInfo=orderBox:xpath('.//div[contains(@class,"order-info")]')
-    local order={orderPositions={},orderSum=0,refund=0,detailsDate=2} -- #order
-    if getOrderInfosFromSummaryHeader(orderInfo,order) then
-      orderBox:xpath('.//div[not(contains(@class,"order-info"))]//div[contains(@class,"a-box-inner")]'):each(function(index,shipment)
-        if isShipmentShorted(shipment) then
-          order.detailsDate=0
-          --debugBuffer.print("shorted",order.orderCode)
-        else
-          getArticleFromShipment(shipment,order)
-        end
-      end) -- shipment
-      if order.invalidArticles ~= nil then
-        order.orderPositions={}
-        order.invalidArticles=nil
-      end
-      orders[order.orderCode]=order
+  html:xpath('//div[contains(@class,"order-card")]'):each(function(index,card)
+    local orderCode=getOrderCode(card:attr("data-csa-c-slot-id"))
+    if orderCode == nil then
+      orderCode=getOrderCode(card:html())
+    end
+    if orderCode ~= nil and orders[orderCode] == nil then
+      orders[orderCode]={
+        orderCode=orderCode,
+        orderPositions={},
+        orderSum=0,
+        orderTotal=0,
+        bookingDate=os.time(),
+        detailsDate=0, -- force detail fetch; the list page has no per-order data
+        detailsUrl=buildDetailsUrl(orderCode),
+      }
     end
     debugBuffer.flush()
     debugBuffer.context=''
-  end) -- orderbox
+  end) -- order card
   return orders
-end
-
-function getMessageListURL(ajaxToken,page,pageToken)
-  local url='/gp/message/ajax/message-list.html?'
-  local fields={
-    messageType='all',
-    startDateTime=1000,
-    endDateTime=3167942400000,
-    pageSize=10,
-    pageNum=page,
-    sourcePage='inbox',
-    isMobile=0,
-    pageToken=pageToken,
-    token=ajaxToken,
-    stringDebug='',
-    isDebug=''
-  }
-  if ajaxToken == nil then
-    -- https://www.amazon.de/gp/msg/cntr/message-list/?messageType=all&startDateTime=NaN&endDateTime=NaN&pageSize=10&pageNum=1&sourcePage=inbox&isMobile=0&token=stateData.token&stringDebug=&isDebug=
-    url='/gp/msg/cntr/message-list/?'
-    fields.startDateTime='NaN'
-    fields.endDateTime='NaN'
-    fields.token='stateData.token'
-  end
-  local t={}
-  for k,v in pairs(fields) do
-    if v ~= nil then
-      table.insert(t,k..'='..MM.urlencode(v))
-    end
-  end
-  return url..table.concat(t,"&")
-end
-
-function getMessageURL(ajaxToken,messageId,threadId,messageDateTime)
---https://www.amazon.de/gp/msg/cntr/message-content/?messageId=urn%3Artn%3Amsg%&threadId=&messageType=all&sourcePage=inbox&messageDateTime=16667&isMobile=0&token=stateData.token&stringDebug=&isDebug=
-  local url
-  local fields={
-    messageId=messageId,
-    threadId=threadId,
-    messageType='all',
-    sourcePage='inbox',
-    messageDateTime=messageDateTime,
-    isMobile=0,
-    token=ajaxToken,
-    stringDebug='',
-    isDebug=''
-  }
-  if ajaxToken == nil then
-    url='/gp/msg/cntr/message-content/?'
-    fields.token='stateData.token'
-  else
-    url='/gp/message/ajax/message-content.html?'
-  end
-  local t={}
-  for k,v in pairs(fields) do
-    if v ~= nil then
-      table.insert(t,k..'='..MM.urlencode(v))
-    end
-  end
-  return url..table.concat(t,"&")
-end
-
-
-function getMessageList(since)
-  since=since*1000 -- in milliseconds
-  local orderIds={}
-  local html=connectShop("GET","/gp/message")
-  local ajaxToken=html:xpath('//script[contains(@type,"a-state")]'):text()
-  ajaxToken=string.match(ajaxToken,'{"token":"([A-Za-z0-9]+)"}')
-  print("ajaxToken",ajaxToken)
-  if ajaxToken ~= "" then
-    local page=1
-    local messages={}
-    local nextPageToken
-    repeat
-      MM.printStatus("Get page",page,"from Amazon message center.")
-      local html
-      local noNextPage=true
-        --debugBuffer.print(page,json)
-      if ajaxToken ~= nil then
-        local json=connectShopJson("GET",getMessageListURL(ajaxToken,page,nextPageToken))
-        if json.html ~= nil then
-          html=HTML("<html><body>"..json['html'].."</html></body>")
-          json.html = nil
-        end
-        if json.nextPageToken~= nil then
-          nextPageToken=json.nextPageToken
-          noNextPage=true
-        end
-      else
-        html=connectShop("GET",getMessageListURL(ajaxToken,page,nextPageToken))
-        
-        nextPageToken=html:xpath("//div[@id='nextPageTokenValue']"):attr('data-val')
-        if nextPageToken ~= '' then
-          noNextPage=false
-        end
-      end
-      --debugBuffer.flush()
-      
-      local newMessages=false
-      html:xpath('//td'):each(function(index,td)
-        local message={}
-        for _,k in pairs({'messageSentTime','message-sent-time-in-ms','messageId','message-id','threadId','thread-id'}) do
-          message[k]=td:attr(k:lower())
-        end
-        if message['message-sent-time-in-ms'] ~= '' then
-          message.messageSentTime=message['message-sent-time-in-ms']
-          message.threadId=message['threadId']
-          message.messageId=message['message-id']
-        end
-        if tonumber(message.messageSentTime) > since then
-          messages[message.messageId]=message
-          newMessages=true
-        end
-        debugBuffer.print(message)
-      end)
-      --debugBuffer.print(page,json)
-      if not newMessages then
-        noNextPage=true
-      end
-      page=page+1
-    until noNextPage
-    local numAll=0
-    local num=0
-    for _,v in pairs(messages) do
-      numAll=numAll+1
-    end
-    for _,v in pairs(messages) do
-      num=num+1
-      MM.printStatus("Get Amazon message",num,"of",numAll)
-      local html
-      if ajaxToken ~= nil then
-        local json=connectShopJson("GET",getMessageURL(ajaxToken,v.messageId,v.threadId,v.messageSentTime))
-        if json.html ~= nil then
-          html=HTML("<html><body>"..json['html'].."</html></body>")
-        else
-          html=''
-        end
-      else
-        html=connectShop("GET",getMessageURL(ajaxToken,v.messageId,v.threadId,v.messageSentTime))
-      end
-      for orderId in html:html():gmatch(const.regexOrderCodeNew) do
-        orderIds[orderId]=tonumber(v.messageSentTime)/1000 -- in milliseconds
-      end
-    end
-  end
-  local numOrders=0
-  for k,v in pairs(orderIds) do
-    numOrders=numOrders+1
-  end
-  print(numOrders,"orders from messages")
-  --debugBuffer.print(orderIds)
-  --debugBuffer.flush()
-  return orderIds
 end
 
 function getLastDayOfPeriod(period)
@@ -1104,24 +882,34 @@ function endsWith(string,ending)
   return string:sub(-#ending) == ending
 end
 
+--- @function applyAttribute
+-- Account attributes (MoneyMoney account settings, always strings) override
+-- config values of the same name (converted to the config's type) and string
+-- constants such as orderDetailsUrl.
+function applyAttribute(k,v)
+  print("attribut",k,v)
+  local kind=type(config[k])
+  if kind == 'boolean' then
+    config[k]= v == 'true'
+  elseif kind == 'number' and tonumber(v) ~= nil then
+    config[k]=tonumber(v)
+  elseif kind == 'string' then
+    config[k]=v
+  end
+  if config[k] ~= nil then
+    print("set config",k,"=",config[k])
+  end
+  if type(const[k]) == 'string' then
+    print("const k=",v)
+    const[k]=v
+  end
+end
+
 function InitializeSession2 (protocol, bankCode, step, credentials, interactive)
-  -- Login.
+  -- Login. Attributes are only passed to RefreshAccount; reuse the last ones.
   if type(LocalStorage.patcher) == 'table' then
     for k,v in pairs(LocalStorage.patcher) do
-      print("attribut",k,v)
-      if type(config[k]) == 'boolean' then
-        if v == 'true' then
-          print("set config",k,"= true")
-          config[k]=true
-        else
-          print("set config",k,"= false")
-          config[k]=false
-        end
-      end
-      if type(const[k]) == 'string' then
-        print("const k=",v)
-        const[k]=v
-      end
+      applyAttribute(k,v)
     end
   end
   if step==1 then
@@ -1149,9 +937,7 @@ function InitializeSession2 (protocol, bankCode, step, credentials, interactive)
         local cleanLocalStorage=os.rename(temp,temp) and true or false
         if cleanLocalStorage then
           print("clean LocalStorage")
-          LocalStorage.OrderCache={}
-          LocalStorage.orderFilterCache={}
-          LocalStorage.newestMessage=0
+          clearOrderCaches()
           LocalStorage.balancesByPeriod={}
         end
       end
@@ -1260,33 +1046,6 @@ function InitializeSession2 (protocol, bankCode, step, credentials, interactive)
       end)
       html=connectShop(authSelect:submit())
     end
-
-    -- new captcha?
-    -- ('//form[@action="/errors/validateCaptcha"]')
-    -- ('//form[@action="/errors/validateCaptcha"]//img')
-    -- ('//input[@id="captchacharacters"]')
-
-    -- local captcha=html:xpath('//form[@action="/errors/validateCaptcha"]')
-    -- if captcha:text() ~= "" then
-    --     leaveLoginLoop=false
-    --   -- untested...
-    --   print("untested ****************************")
-    --   if config.debug then print("login new captcha") end
-    --   if captcha1run then
-    --     local pic=connectShopRaw("GET",captcha:xpath('.//img'):attr('src'))
-    --     captcha1run=false
-    --     return {
-    --       title=captcha:xpath('.//label'):text(),
-    --       challenge=pic,
-    --       label=captcha:xpath('.//form//h4'):text()
-    --     }
-    --   else
-    --     captcha:xpath('.//input[@id="captchacharacters"]'):attr("value",credentials[1])
-    --     html=connectShop(captcha:submit())
-    --     captcha1run=true
-    --   end
-    -- end
-    --
 
     -- Captcha
     --
@@ -1457,6 +1216,21 @@ function ListAccounts (knownAccounts)
   return accounts
 end
 
+--- @function addOrderTransaction
+-- Appends a transaction that belongs to an order (items, difference, contra,
+-- refunds, returns); carries the order's reference fields along.
+function addOrderTransaction(transactions,orderCode,order,amount,bookingDate,purpose)
+  table.insert(transactions,{
+    name=orderCode,
+    amount=amount,
+    bookingDate=bookingDate,
+    purpose=purpose,
+    endToEndReference=order.endToEndReference,
+    accountNumber=order.accountNumber,
+    bookingText=order.bookingText,
+  })
+end
+
 function RefreshAccount (account, since)
   local mixed=false
   local periodly=false
@@ -1467,29 +1241,10 @@ function RefreshAccount (account, since)
   if type(account.attributes) == 'table' then
     LocalStorage.patcher={}
     for k,v in pairs(account.attributes) do
-      print("attribut",k,v)
       LocalStorage.patcher[k]=v
-      if type(config[k]) == 'boolean' then
-        if v == 'true' then
-          print("set config",k,"= true")
-          config[k]=true
-        else
-          print("set config",k,"= false")
-          config[k]=false
-        end
-      end
-      if type(config[k]) == 'string' then
-        print("set config",k,v)
-        config[k]=v
-      end
-      if type(const[k]) == 'string' then
-        print("const k=",v)
-        const[k]=v
-      end
+      applyAttribute(k,v)
       if k == 'resetCache' and v ~= LocalStorage.resetCache then
-        LocalStorage.OrderCache={}
-        LocalStorage.orderFilterCache={}
-        LocalStorage.invalidCache={}
+        clearOrderCaches()
         LocalStorage.resetCache=v
         return {balance=0, transactions={[1]=
           {
@@ -1504,7 +1259,7 @@ function RefreshAccount (account, since)
     end
   end
 
-  blackListOrders={}
+  local blackListOrders={}
   for order in string.gmatch(config.blackListOrders, "[D0-9-]+") do
     print("blacklist order=",order)
     blackListOrders[order]=true
@@ -1554,28 +1309,22 @@ function RefreshAccount (account, since)
 
   if LocalStorage.loginCounter ~= LocalStorage.lastLoginCounter and not config.noRefresh then
 
-    html=connectShop("GET",baseurl)
-
-    -- Bestellungen
-    enterOrderList()
-
-    if LocalStorage.OrderCache == nil then
-      LocalStorage.OrderCache={}
+    -- Bestellungen: the login normally ends on the order list, so only reload
+    -- homepage + order list when the current page is something else
+    if html == nil or html:xpath(const.xpathOrderMonthSelect):length() == 0 then
+      html=connectShop("GET",baseurl)
+      enterOrderList()
     end
 
-    if LocalStorage.orderFilterCache == nil then
-      LocalStorage.orderFilterCache={}
-    end
-
-    if LocalStorage.invalidCache == nil then
-      LocalStorage.invalidCache={}
+    for _,k in ipairs({'OrderCache','orderFilterCache','orderFilterComplete'}) do
+      LocalStorage[k]=LocalStorage[k] or {}
     end
 
     local orderFilterSelect=html:xpath(const.xpathOrderMonthSelect):children()
     local numbersOfNewOrders=0
+    local addedThisRun={}
     orderFilterSelect:each(function(index,element)
       local orderFilterVal=element:attr('value')
-      local foundOrders=true
       local foundNewOrders=false
       if string.match(orderFilterVal, "last") or LocalStorage.orderFilterCache[orderFilterVal] == nil and numbersOfNewOrders < config.limitOrders + 1 then
         MM.printStatus('Get order overview for "'..element:text()..'"')
@@ -1583,48 +1332,41 @@ function RefreshAccount (account, since)
         html:xpath(const.xpathOrderMonthSelect):select(orderFilterVal)
         html=connectShop(html:xpath(const.xpathOrderMonthForm):submit())
 
+        -- Pages are newest first, so a filter that was listed to the end before
+        -- only gains orders at the top: stop at the first page without orders
+        -- that are new in this run. The flag is cleared while listing, so an
+        -- aborted listing is never mistaken for a complete one.
+        local wasComplete=LocalStorage.orderFilterComplete[orderFilterVal]
+        LocalStorage.orderFilterComplete[orderFilterVal]=nil
         local foundEnd=false
         repeat
+          local pageHasNew=false
           for k,v in pairs(getOrdersFromSummary(html)) do
-            foundOrders=true
             if LocalStorage.OrderCache[k]==nil then
               LocalStorage.OrderCache[k]=v
+              addedThisRun[k]=true
               foundNewOrders=true
               numbersOfNewOrders=numbersOfNewOrders+1
             end
+            if addedThisRun[k] then
+              pageHasNew=true
+            end
           end
           local nextPage=html:xpath('//li[contains(@class,"a-last")]/a[@href]')
-          if nextPage:text() ~= "" then
+          if nextPage:text() ~= "" and (pageHasNew or not wasComplete) then
             html=connectShop(nextPage:click())
           else
             foundEnd=true
           end
         until foundEnd
-        if not foundNewOrders and foundOrders then
+        LocalStorage.orderFilterComplete[orderFilterVal]=true
+        if not foundNewOrders then
           LocalStorage.orderFilterCache[orderFilterVal]=true
           --print("orderFilter="..orderFilterVal.." cached")
         end
       end
       return true
     end)
-
-    -- modified orders? read messages
-    if LocalStorage.newestMessage == nil then
-      LocalStorage.newestMessage = now-(24*60*60)
-    end
-
-    local newestMessage=LocalStorage.newestMessage
-
-    for orderCode,messageTime in pairs(getMessageList(LocalStorage.newestMessage)) do
-
-      if newestMessage<messageTime then
-        newestMessage=messageTime
-      end
-      if LocalStorage.OrderCache[orderCode] ~= nil then
-        LocalStorage.OrderCache[orderCode].detailsDate=1
-      end
-    end
-    LocalStorage.newestMessage = newestMessage
 
     if LocalStorage.OrderCache[config.rescanOrder] ~= nil then
       LocalStorage.OrderCache[config.rescanOrder].detailsDate=1
@@ -1702,41 +1444,18 @@ function RefreshAccount (account, since)
 
       if report then
         for index,position in pairs(order.orderPositions) do
-          table.insert(transactions,{
-            name=orderCode,
-            amount = position.amount/divisor*position.qty,
-            bookingDate = order.bookingDate+1,
-            purpose = MM.toEncoding(const.fixEncoding,position.purpose),
-            endToEndReference = order.endToEndReference,
-            accountNumber = order.accountNumber,
-            bookingText=order.bookingText,
-          })
+          addOrderTransaction(transactions,orderCode,order,position.amount/divisor*position.qty,
+            order.bookingDate+1,MM.toEncoding(const.fixEncoding,position.purpose))
         end
 
         if order.orderSum ~= order.orderTotal then
-          table.insert(transactions,{
-            name=orderCode,
-            amount = (order.orderTotal-order.orderSum)/divisor,
-            bookingDate = order.bookingDate,
-            purpose = const.differenceText,
-            endToEndReference = order.endToEndReference,
-            accountNumber = order.accountNumber,
-            bookingText=order.bookingText,
-          })
+          addOrderTransaction(transactions,orderCode,order,(order.orderTotal-order.orderSum)/divisor,
+            order.bookingDate,const.differenceText)
         end
 
         if mixed and order.orderTotal ~= 0 and not periodly then
-          if order.since >= since then
-            table.insert(transactions,{
-              name=orderCode,
-              amount = order.orderTotal/divisor*-1,
-              bookingDate = order.bookingDate,
-              purpose = const.contra..orderCode,
-              endToEndReference = order.endToEndReference,
-              accountNumber = order.accountNumber,
-              bookingText=order.bookingText,
-            })
-          end
+          addOrderTransaction(transactions,orderCode,order,order.orderTotal/divisor*-1,
+            order.bookingDate,const.contra..orderCode)
         end
       end
 
@@ -1767,26 +1486,12 @@ function RefreshAccount (account, since)
               end
             end
 
-            if v.since >= since then
-              table.insert(transactions,{
-                name=orderCode,
-                amount = amount/divisor*-1,
-                bookingDate = bookingDate,
-                purpose = const.refundTransaction..orderCode,
-                endToEndReference = order.endToEndReference,
-                accountNumber = order.accountNumber,
-                bookingText=order.bookingText,
-              })
+            if report then
+              addOrderTransaction(transactions,orderCode,order,amount/divisor*-1,
+                bookingDate,const.refundTransaction..orderCode)
               if mixed and not periodly then
-                table.insert(transactions,{
-                  name=orderCode,
-                  amount = amount/divisor,
-                  bookingDate = bookingDate,
-                  purpose = const.refundTransactionContra..orderCode,
-                  endToEndReference = order.endToEndReference,
-                  accountNumber = order.accountNumber,
-                  bookingText=order.bookingText,
-                })
+                addOrderTransaction(transactions,orderCode,order,amount/divisor,
+                  bookingDate,const.refundTransactionContra..orderCode)
               end
             end
           end
@@ -1795,7 +1500,7 @@ function RefreshAccount (account, since)
     end
 
     -- makeBranch(order,{'returns',bookingDate,amount,purpose})
-    if order.returns ~= nil then
+    if order.returns ~= nil and not blackListOrders[orderCode] then
       for bookingDate,v in pairs(order.returns) do
         for amount,v in pairs(v) do
           for purpose,v in pairs(v) do
@@ -1806,24 +1511,10 @@ function RefreshAccount (account, since)
               v.since=now
             end
             if v.since >= since then
-              table.insert(transactions,{
-                name=orderCode,
-                amount = amount/divisor*-1,
-                bookingDate = bookingDate,
-                purpose = MM.toEncoding(const.fixEncoding,const.returnText..purpose),
-                endToEndReference = order.endToEndReference,
-                accountNumber = order.accountNumber,
-                bookingText=order.bookingText,
-              })
-              table.insert(transactions,{
-                name=orderCode,
-                amount = amount/divisor,
-                bookingDate = bookingDate,
-                purpose = MM.toEncoding(const.fixEncoding,const.returnTextContra..purpose),
-                endToEndReference = order.endToEndReference,
-                accountNumber = order.accountNumber,
-                bookingText=order.bookingText,
-              })
+              addOrderTransaction(transactions,orderCode,order,amount/divisor*-1,
+                bookingDate,MM.toEncoding(const.fixEncoding,const.returnText..purpose))
+              addOrderTransaction(transactions,orderCode,order,amount/divisor,
+                bookingDate,MM.toEncoding(const.fixEncoding,const.returnTextContra..purpose))
             end
           end
         end
@@ -1908,11 +1599,9 @@ function EndSession ()
   -- Logout.
   if config.reallyLogout then
     local logoutElement=html:xpath('//a[contains(@id,"nav-item-signout") or contains(@href,"sign-out")]')
-    if logoutElement ~= nil then
+    if logoutElement:length() > 0 then
       print("Logout")
-      if logoutElement:click() ~= nil then
-        html= connectShop(logoutElement:click())
-      end
+      html= connectShop(logoutElement:click())
     else
       print("error: logout link not found")
     end
