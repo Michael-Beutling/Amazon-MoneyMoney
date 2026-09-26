@@ -145,5 +145,5 @@ repeat runs stay fast. detailsUrl built via const.orderDetailsUrl + code.
   resets OrderCache + orderFilterCache + orderFilterComplete.
   `test/test_attributes.lua`. `invalidCache`/`cleanInvalidCache` were never
   read and are gone.
-- `test/pages/` is gitignored personal data; without it only `test_parse.lua`
-  can't run.
+- `test/pages/` is gitignored personal data; without it `test_parse.lua` and
+  `test_pages_e2e.lua` (end-to-end RefreshAccount over the real pages) can't run.

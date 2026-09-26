@@ -19,8 +19,9 @@ local function check(cond, msg)
 end
 
 -- Parse a detail page by stubbing the network fetch with saved HTML.
-local function parseDetail(file, orderCode)
+local function parseDetail(file)
   local pageHtml = readfile("test/pages/" .. file)
+  local orderCode = mm.pageOrderCode(pageHtml)
   env.connectShopWithCheck = function() return mm.HTML(pageHtml) end
   local order = {
     orderCode = orderCode, orderPositions = {}, orderSum = 0,
@@ -59,7 +60,7 @@ end
 ------------------------------------------------------------------ SINGLE
 print("== details-single.html ==")
 do
-  local o = parseDetail("details-single.html", "302-0000000-0000001")
+  local o = parseDetail("details-single.html")
   dump(o)
   check(os.date("%Y-%m-%d", o.bookingDate) == "2025-12-20", "order date 2025-12-20")
   check(o.orderTotal == 16998, "orderTotal 169,98")
@@ -67,13 +68,14 @@ do
   check(o.orderPositions[1] and o.orderPositions[1].amount == 16998, "position amount 169,98")
   check(o.orderPositions[1] and o.orderPositions[1].qty == 1, "position qty 1")
   check(o.orderSum == 16998, "orderSum 169,98")
-  check(o.endToEndReference and o.endToEndReference:find("Musterstraße") ~= nil, "address captured")
+  -- hash of the shipping address, so it isn't spelled out here
+  check(o.endToEndReference and mm.hash(o.endToEndReference) == "9108a524", "address captured")
 end
 
 ------------------------------------------------------------------ MULTI
 print("== details-multi.html ==")
 do
-  local o = parseDetail("details-multi.html", "302-0000000-0000002")
+  local o = parseDetail("details-multi.html")
   dump(o)
   check(#o.orderPositions == 3, "3 positions")
   check(o.orderSum == 3397, "orderSum 33,97 (10,99+7,99+14,99)")
@@ -84,7 +86,7 @@ end
 ------------------------------------------------------------------ REFUND
 print("== details-multi-with-refund.html ==")
 do
-  local o = parseDetail("details-multi-with-refund.html", "?")
+  local o = parseDetail("details-multi-with-refund.html")
   dump(o)
   check(#o.orderPositions == 4, "4 positions")
   check(o.orderTotal == 5250, "orderTotal 52,50 (not the refund row)")
@@ -101,7 +103,7 @@ end
 ------------------------------------------------------------------ DIGITAL
 print("== details-digital.html ==")
 do
-  local o = parseDetail("details-digital.html", "?")
+  local o = parseDetail("details-digital.html")
   dump(o)
   check(#o.orderPositions == 1, "1 position")
   check(o.orderTotal == 995, "orderTotal 9,95")
@@ -111,7 +113,7 @@ end
 ------------------------------------------------------------------ GIFT CARD
 print("== details-giftcard.html ==")
 do
-  local o = parseDetail("details-giftcard.html", "?")
+  local o = parseDetail("details-giftcard.html")
   dump(o)
   check(#o.orderPositions == 1, "1 position")
   check(o.orderTotal == 1500, "orderTotal 15,00")
@@ -120,7 +122,7 @@ end
 ------------------------------------------------------------------ QTY > 1
 print("== details-quantity-other-than-1.html ==")
 do
-  local o = parseDetail("details-quantity-other-than-1.html", "302-0000000-0000003")
+  local o = parseDetail("details-quantity-other-than-1.html")
   dump(o)
   check(#o.orderPositions == 1, "1 position")
   check(o.orderPositions[1] and o.orderPositions[1].qty == 2, "quantity 2 (from badge)")

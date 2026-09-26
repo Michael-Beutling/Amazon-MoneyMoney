@@ -185,6 +185,23 @@ function M.loadPlugin(path, opts)
   return env
 end
 
+-- Order code a saved detail page is about (its orderId component), so tests
+-- over test/pages/ need not hard-code personal order numbers.
+function M.pageOrderCode(content)
+  return M.HTML(content):xpath('//*[@data-component="orderId"]'):text():match("[D%d]%d%d%-%d%d%d%d%d%d%d%-%d%d%d%d%d%d%d")
+end
+
+-- FNV-1a (32 bit) as hex, to assert on personal strings (addresses) without
+-- putting them into the tests.
+function M.hash(str)
+  local bit = require("bit")
+  local h = 0x811c9dc5
+  for i = 1, #str do
+    h = bit.tobit(bit.bxor(h, str:byte(i)) * 0x01000193 % 2^32)
+  end
+  return bit.tohex(h)
+end
+
 M.NodeSet = NodeSet
 M.wrap = wrap
 return M

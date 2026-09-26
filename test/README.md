@@ -25,6 +25,7 @@ the right module paths for you.
 ```sh
 ./test/run.sh test/selftest.lua     # shim + new-layout parsing (synthetic pages)
 ./test/run.sh test/test_parse.lua   # real tests against pages in test/pages/
+./test/run.sh test/test_pages_e2e.lua  # RefreshAccount runs over test/pages/
 
 # behaviour tests, all synthetic (network stubbed)
 for t in test_rescan test_refresh test_refund test_smallfixes test_pagination test_attributes; do
@@ -37,10 +38,11 @@ runs the script under `luajit`. You can point it at any Lua script.
 
 ## Providing test pages
 
-`test/test_parse.lua` reads HTML files from `test/pages/` (gitignored — they
+`test/test_parse.lua` and `test/test_pages_e2e.lua` read HTML files from `test/pages/` (gitignored — they
 contain personal data and are never committed). The expected files are named per
 scenario, e.g. `list.html`, `details-single.html`, `details-multi.html`,
-`details-multi-with-refund.html`, `details-digital.html`, `details-giftcard.html`.
+`details-multi-with-refund.html`, `details-digital.html`, `details-giftcard.html`,
+`details-quantity-other-than-1.html`.
 
 To capture a page the way the plugin actually receives it, save the **raw server
 HTML**, not the browser's post-JavaScript DOM:
@@ -65,6 +67,9 @@ scripts, Amazon is rendering it client-side and the plugin can't parse it as-is
   `loadPlugin(path, {unsigned=true})` gives the plugin the real `io` instead (it
   then reads/writes `amazon_orders.json` in the current directory).
 - `test_parse.lua` — the actual assertions over `test/pages/`.
+- `test_pages_e2e.lua` — repeated `RefreshAccount` runs serving the real list and
+  detail pages (booking, mix/monthly netting, failure backoff, refund growth on
+  rescan, blacklist, rescan policy with a fake clock).
 - `selftest.lua` — validates the shim and the new-layout parsing (order-list
   cards, detail page with quantity badge, coupon, nbsp totals, address) against
   synthetic pages that mirror the real structure (no real data).
