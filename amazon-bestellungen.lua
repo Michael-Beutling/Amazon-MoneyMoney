@@ -1208,7 +1208,7 @@ end
 local baseurl='https://www'..const.domain
 
 -- NOTE: version must be a Lua number (no letters).
-WebBanking{version  = 2.09,
+WebBanking{version  = 2.10,
   url         = baseurl,
   services    = const.services,
   description = const.description}
@@ -6086,8 +6086,13 @@ function listHarvestStaleVersusRefreshSince(refreshSince, lastHarvestSince)
 end
 
 --- True when incremental refresh still needs order-list / ABA harvest (not details-only).
+-- Cached personal+business discovery must not details-only-skip: otherwise RefreshAccount
+-- stays on the Business session and never scrapes new private orders into OrderCache.
 function incrementalListHarvestNeeded(refreshSince, now)
   if anyOrderListHarvestIncomplete() or abaHarvestStillOpen() then
+    return true
+  end
+  if canReuseDiscoveredSubAccountsWithoutSwitcher() then
     return true
   end
   local lastListAt=LocalStorage and LocalStorage.lastListHarvestAt
@@ -6117,20 +6122,19 @@ function shouldRunAccountHarvest(refreshSince, now)
   if isPendingInitialSync() then
     return false
   end
-  -- Details-only wins over a fresh login when the last list scan is still warm.
-  if isIncrementalMoneyMoneyRefresh(refreshSince, now)
-      and not incrementalListHarvestNeeded(refreshSince, now) then
+  -- Details-only wins over a fresh login when the last list scan is still warm
+  -- and no dual-account / incomplete / periodic list work remains.
+  if isIncrementalMoneyMoneyRefresh(refreshSince, now) then
+    if incrementalListHarvestNeeded(refreshSince, now) then
+      return true
+    end
     logDebug("skip incremental list harvest (details-only; last list scan still fresh)")
     return false
   end
   if LocalStorage.loginCounter ~= LocalStorage.lastLoginCounter then
     return true
   end
-  if not isIncrementalMoneyMoneyRefresh(refreshSince, now) then
-    return requiresFullMoneyMoneyHarvest(refreshSince, now)
-  end
-  local lastHarvest=LocalStorage.lastHarvestSince
-  return type(lastHarvest) ~= 'number' or refreshSince > lastHarvest
+  return requiresFullMoneyMoneyHarvest(refreshSince, now)
 end
 
 function logHarvestMode(refreshSince, now, incrementalMsg, fullMsg)

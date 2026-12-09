@@ -55,7 +55,7 @@ assert(#filters == 1 and filters[1].val == "last30")
 filters = env.recentYourOrdersGetFilters(3)
 assert(#filters == 2)
 
--- Point 1: details-only uses lastListHarvestAt (wall clock), not lastHarvestSince watermark
+-- Point 1: dual personal+business keeps list harvest (private orders need account switch)
 env.LocalStorage.lastHarvestSince = moneyMoneySince
 env.LocalStorage.lastListHarvestAt = now - 60
 env.LocalStorage.loginCounter = 2
@@ -65,14 +65,28 @@ assert(env.orderCacheHasOrders() == true)
 assert(env.isIncrementalMoneyMoneyRefresh(moneyMoneySince, now) == true)
 assert(env.listHarvestDueForPeriodicRescan(moneyMoneySince, now) == true,
   "MoneyMoney since watermark must not be treated as wall-clock scan time")
-assert(env.incrementalListHarvestNeeded(moneyMoneySince, now) ~= true)
-assert(env.shouldRunAccountHarvest(moneyMoneySince, now) ~= true)
+assert(env.canReuseDiscoveredSubAccountsWithoutSwitcher() == true)
+assert(env.incrementalListHarvestNeeded(moneyMoneySince, now) == true,
+  "dual sub-accounts must not details-only-skip personal list discovery")
+assert(env.shouldRunAccountHarvest(moneyMoneySince, now) == true)
 
--- Same details-only skip after a new login (loginCounter bump must not force list harvest)
+-- Single-account (no dual discovery): warm wall-clock list scan may stay details-only
+env.LocalStorage.discoveredSubAccounts = {
+  {
+    kind = "personal",
+    label = "Persönliches Konto",
+    accountNumber = "A1PERSONALID0001",
+    customerId = "A1PERSONALID0001",
+    customerName = "Max Mustermann",
+  },
+}
+env.LocalStorage.lastListHarvestAt = now - 60
 env.LocalStorage.loginCounter = 3
 env.LocalStorage.lastLoginCounter = 2
+assert(env.canReuseDiscoveredSubAccountsWithoutSwitcher() ~= true)
+assert(env.incrementalListHarvestNeeded(moneyMoneySince, now) ~= true)
 assert(env.shouldRunAccountHarvest(moneyMoneySince, now) ~= true,
-  "warm list scan must stay details-only across re-login")
+  "single-account warm list scan may stay details-only across re-login")
 
 -- Stale wall-clock list scan forces harvest even when since watermark is unchanged
 env.LocalStorage.lastListHarvestAt = now - (5 * 60 * 60)
@@ -81,6 +95,22 @@ assert(env.shouldRunAccountHarvest(moneyMoneySince, now) == true,
   "stale list scan after login must harvest")
 
 -- Point 2: discovery without switcher when cache complete
+env.LocalStorage.discoveredSubAccounts = {
+  {
+    kind = "personal",
+    label = "Persönliches Konto",
+    accountNumber = "A1PERSONALID0001",
+    customerId = "A1PERSONALID0001",
+    customerName = "Max Mustermann",
+  },
+  {
+    kind = "business",
+    label = "Biz",
+    accountNumber = "A1BUSINESSID0001",
+    customerId = "A1BUSINESSID0001",
+    businessName = "Altanis GmbH",
+  },
+}
 local opened = false
 env.openAccountSwitcherEmbed = function()
   opened = true

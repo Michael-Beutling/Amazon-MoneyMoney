@@ -10,6 +10,7 @@ local function skipHarvest()
   env.LocalStorage.loginCounter = 1
   env.LocalStorage.lastLoginCounter = 1
   env.LocalStorage.lastHarvestSince = os.time()
+  env.LocalStorage.lastListHarvestAt = os.time()
 end
 
 local account = { accountNumber = "test@example.com", owner = "test@example.com" }

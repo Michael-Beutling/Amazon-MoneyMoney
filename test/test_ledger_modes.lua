@@ -54,12 +54,17 @@ local function refresh(mode)
     loginCounter=1,
     lastLoginCounter=1,
     lastHarvestSince=os.time(),
+    lastListHarvestAt=os.time(),
     OrderCache=makeCache(),
   }
   env.rememberDiscoveredSubAccounts({
-    {kind="personal",accountNumber="A3PERSONALID01",name="Personal"},
-    {kind="business",accountNumber="A3BUSINESSID02",name="Business"},
+    {kind="personal",accountNumber="A3PERSONALID01",customerId="A3PERSONALID01",name="Personal"},
+    {kind="business",accountNumber="A3BUSINESSID02",customerId="A3BUSINESSID02",name="Business"},
   })
+  -- Dual discovery forces list harvest; this suite asserts ledger emit shape only.
+  env.scanAllAmazonSubAccounts=function()
+    return 0,nil
+  end
   return env.RefreshAccount({
     accountNumber="test@example.com",
     owner="test@example.com",
