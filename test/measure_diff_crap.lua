@@ -15,6 +15,7 @@ local targets = {
   "listHarvestDueForPeriodicRescan",
   "listHarvestStaleVersusRefreshSince",
   "incrementalListHarvestNeeded",
+  "hasCompletePersonalAndBusinessDiscovery",
   "canReuseDiscoveredSubAccountsWithoutSwitcher",
   "optionsFromDiscoveredSubAccounts",
   "recentYourOrdersGetFilters",

@@ -41,7 +41,7 @@ local env = mm.loadPlugin("amazon-bestellungen.lua", {
 })
 env.secUsername = "test@example.com"
 
-assert(env.canReuseDiscoveredSubAccountsWithoutSwitcher() == true)
+assert(env.hasCompletePersonalAndBusinessDiscovery() == true)
 assert(env.isIncrementalMoneyMoneyRefresh(moneyMoneySince, now) == true)
 assert(env.listHarvestDueForPeriodicRescan(env.LocalStorage.lastListHarvestAt, now) ~= true,
   "fixture keeps wall-clock list scan warm")

@@ -65,7 +65,7 @@ assert(env.orderCacheHasOrders() == true)
 assert(env.isIncrementalMoneyMoneyRefresh(moneyMoneySince, now) == true)
 assert(env.listHarvestDueForPeriodicRescan(moneyMoneySince, now) == true,
   "MoneyMoney since watermark must not be treated as wall-clock scan time")
-assert(env.canReuseDiscoveredSubAccountsWithoutSwitcher() == true)
+assert(env.hasCompletePersonalAndBusinessDiscovery() == true)
 assert(env.incrementalListHarvestNeeded(moneyMoneySince, now) == true,
   "dual sub-accounts must not details-only-skip personal list discovery")
 assert(env.shouldRunAccountHarvest(moneyMoneySince, now) == true)
@@ -83,7 +83,7 @@ env.LocalStorage.discoveredSubAccounts = {
 env.LocalStorage.lastListHarvestAt = now - 60
 env.LocalStorage.loginCounter = 3
 env.LocalStorage.lastLoginCounter = 2
-assert(env.canReuseDiscoveredSubAccountsWithoutSwitcher() ~= true)
+assert(env.hasCompletePersonalAndBusinessDiscovery() ~= true)
 assert(env.incrementalListHarvestNeeded(moneyMoneySince, now) ~= true)
 assert(env.shouldRunAccountHarvest(moneyMoneySince, now) ~= true,
   "single-account warm list scan may stay details-only across re-login")
