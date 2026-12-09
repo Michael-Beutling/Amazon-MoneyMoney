@@ -51,12 +51,13 @@ local function baseCache()
   }
 end
 
--- Skip network harvest: login counters match + lastHarvestSince newer than since.
+-- Skip network harvest: single-account details-only (warm list scan, no dual discovery).
 env.LocalStorage = {
   cacheVersion = 23,
   loginCounter = 1,
   lastLoginCounter = 1,
   lastHarvestSince = os.time(),
+  lastListHarvestAt = os.time(),
   OrderCache = baseCache(),
 }
 
@@ -252,6 +253,7 @@ env.LocalStorage = {
   loginCounter = 1,
   lastLoginCounter = 1,
   lastHarvestSince = os.time(),
+  lastListHarvestAt = os.time(),
   OrderCache = {
     ["303-emitonly"] = {
       orderCode = "303-emitonly",

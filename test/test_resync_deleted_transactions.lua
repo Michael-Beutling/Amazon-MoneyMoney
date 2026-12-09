@@ -20,6 +20,7 @@ env.LocalStorage = {
   loginCounter = 1,
   lastLoginCounter = 1,
   lastHarvestSince = now,
+  lastListHarvestAt = now,
   OrderCache = {
     [orderCode] = {
       orderCode = orderCode,
