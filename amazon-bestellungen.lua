@@ -1208,7 +1208,7 @@ end
 local baseurl='https://www'..const.domain
 
 -- NOTE: version must be a Lua number (no letters).
-WebBanking{version  = 2.10,
+WebBanking{version  = 2.11,
   url         = baseurl,
   services    = const.services,
   description = const.description}
@@ -3484,10 +3484,34 @@ function getOrderDetails(order)
   return parsed
 end
 
+--- Bestellung aufgegeben / Ordered on from a list card, when present in plaintext.
+function getOrderDateFromListCard(card)
+  if card == nil then
+    return invalidDate
+  end
+  local label=card:xpath(
+    './/span[contains(@class,"a-text-caps") and ('
+      ..'contains(normalize-space(.),"Bestellung aufgegeben")'
+      ..' or contains(normalize-space(.),"Ordered on"))]')
+  if label:length() == 0 then
+    return invalidDate
+  end
+  local dateNode=label:get(1):xpath(
+    './ancestor::div[contains(@class,"a-column")][1]//span[contains(@class,"aok-break-word")]')
+  if dateNode:length() == 0 then
+    dateNode=label:get(1):xpath(
+      './ancestor::div[contains(@class,"a-row")]/following-sibling::div[1]//span')
+  end
+  if dateNode:length() == 0 then
+    return invalidDate
+  end
+  return getDate(dateNode:get(1):text())
+end
+
 --- @function getOrdersFromSummary
 -- 2024+ layout: order cards (div.order-card) carry the order code in their
--- data-csa-c-slot-id attribute even though the card body is encrypted. We only
--- enumerate the codes here; getOrderDetails fills in everything else.
+-- data-csa-c-slot-id attribute. When the list exposes "Bestellung aufgegeben",
+-- seed bookingDate so cutoffs/sorting work before details load.
 function getOrdersFromSummary(html)
   local orders={}
   if html == nil then
@@ -3499,7 +3523,12 @@ function getOrdersFromSummary(html)
       orderCode=getOrderCode(card:html())
     end
     if orderCode ~= nil and orders[orderCode] == nil then
-      orders[orderCode]=newMinimalOrderStub(orderCode)
+      local order=newMinimalOrderStub(orderCode)
+      local listDate=getOrderDateFromListCard(card)
+      if listDate ~= invalidDate then
+        order.bookingDate=listDate
+      end
+      orders[orderCode]=order
     end
     debugBuffer.flush()
     debugBuffer.context=''
@@ -3599,23 +3628,36 @@ function assignSubAccountMeta(order, subAccountLabel, kind)
   end
 end
 
+--- True when the cache entry never received usable detail positions.
+function orderDetailsNeverCompleted(order)
+  if type(order) ~= 'table' then
+    return false
+  end
+  return not orderHasPositions(order)
+end
+
 --- @function scheduleKnownOrderDetailsRefresh
--- Incremental harvest: known Bestellnummer reappearing in the window re-queues details
--- so refunds/returns are picked up without the obsolete message-center scrape.
+-- Known Bestellnummer reappearing in the list re-queues details for refunds/returns.
+-- Incomplete stubs (no positions yet) always requeue — including during full harvest —
+-- so a prior missing-date backoff cannot permanently block import.
 function scheduleKnownOrderDetailsRefresh(order)
   if type(order) ~= 'table' or LocalStorage == nil then
     return false
   end
-  local refreshSince=LocalStorage.refreshSince
   local now=os.time()
-  if not isIncrementalMoneyMoneyRefresh(refreshSince, now) then
-    return false
-  end
   if type(order.detailsDate) == 'number' and order.detailsDate <= 1 then
     return false
   end
+  if orderDetailsNeverCompleted(order) then
+    order.detailsDate=1
+    return true
+  end
+  local refreshSince=LocalStorage.refreshSince
+  if not isIncrementalMoneyMoneyRefresh(refreshSince, now) then
+    return false
+  end
   -- Missing-date backoff (#3): do not clear a future detailsDate when bookingDate
-  -- is still invalid. Dated orders keep the reset so refund/return rescans work.
+  -- is still invalid. Dated completed orders keep the reset for refund/return rescans.
   if (type(order.bookingDate) ~= 'number' or order.bookingDate == invalidDate)
       and type(order.detailsDate) == 'number' and order.detailsDate > now then
     return false
@@ -3674,6 +3716,12 @@ function upsertOrderInCache(orderCache, orderCode, orderStub, subAccountLabel, k
   local existing=orderCache[orderCode]
   if existing ~= nil then
     assignSubAccountMeta(existing, subAccountLabel, kind)
+    if type(orderStub) == 'table'
+        and type(orderStub.bookingDate) == 'number'
+        and orderStub.bookingDate ~= invalidDate
+        and (type(existing.bookingDate) ~= 'number' or existing.bookingDate == invalidDate) then
+      existing.bookingDate=orderStub.bookingDate
+    end
     scheduleKnownOrderDetailsRefresh(existing)
     return false
   end
@@ -5501,8 +5549,10 @@ function scanWindowExpandedSinceLastHarvest()
   if configured == nil then
     return false
   end
+  -- Missing watermark after upgrade/import: seed on next successful harvest,
+  -- do not treat as an expanded window (that forced a full ABA replay).
   if previous == nil then
-    return orderCacheHasOrders() and configured > 0
+    return false
   end
   if previous <= 0 then
     return false
@@ -9243,7 +9293,10 @@ function fetchPendingOrderDetails(accountNumber, now)
   end
   local detailsLimit=config.limitOrders
 
-  if isCombinedInitialSyncDetailsFetch(accountNumber) then
+  -- Combined accounts (initial sync and later): fetch details inside each
+  -- discovered sub-account session so personal order pages are not opened
+  -- while the Business session is still active after ABA.
+  if isCombinedMoneyMoneyAccount(accountNumber) then
     local discovered=LocalStorage and LocalStorage.discoveredSubAccounts
     if type(discovered) == 'table' and #discovered > 0 then
       for _, sub in ipairs(discovered) do
@@ -9261,8 +9314,10 @@ function fetchPendingOrderDetails(accountNumber, now)
       end
       return fetchState
     end
-    fetchOrderDetailsBatch(ordersNeedingDetailsInCache(now), now, detailsLimit, fetchState)
-    return fetchState
+    if isCombinedInitialSyncDetailsFetch(accountNumber) then
+      fetchOrderDetailsBatch(ordersNeedingDetailsInCache(now), now, detailsLimit, fetchState)
+      return fetchState
+    end
   end
 
   local wantKind=harvestPriorityKindFromAccountNumber(accountNumber)
