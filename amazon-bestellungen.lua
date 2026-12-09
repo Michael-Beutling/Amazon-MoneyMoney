@@ -6086,13 +6086,13 @@ function listHarvestStaleVersusRefreshSince(refreshSince, lastHarvestSince)
 end
 
 --- True when incremental refresh still needs order-list / ABA harvest (not details-only).
--- Cached personal+business discovery must not details-only-skip: otherwise RefreshAccount
+-- Complete personal+business discovery must not details-only-skip: otherwise RefreshAccount
 -- stays on the Business session and never scrapes new private orders into OrderCache.
 function incrementalListHarvestNeeded(refreshSince, now)
   if anyOrderListHarvestIncomplete() or abaHarvestStillOpen() then
     return true
   end
-  if canReuseDiscoveredSubAccountsWithoutSwitcher() then
+  if hasCompletePersonalAndBusinessDiscovery() then
     return true
   end
   local lastListAt=LocalStorage and LocalStorage.lastListHarvestAt
@@ -8342,7 +8342,7 @@ function attachStoredCustomerIds(options)
 end
 
 --- True when LocalStorage already has a complete personal+business discovery set.
-function canReuseDiscoveredSubAccountsWithoutSwitcher()
+function hasCompletePersonalAndBusinessDiscovery()
   local discovered=LocalStorage and LocalStorage.discoveredSubAccounts
   if type(discovered) ~= 'table' or #discovered < 2 then
     return false
@@ -8355,6 +8355,11 @@ function canReuseDiscoveredSubAccountsWithoutSwitcher()
     kinds[sub.kind]=true
   end
   return kinds.personal == true and kinds.business == true
+end
+
+--- Discovery may skip the account switcher when personal+business IDs are already cached.
+function canReuseDiscoveredSubAccountsWithoutSwitcher()
+  return hasCompletePersonalAndBusinessDiscovery()
 end
 
 function optionsFromDiscoveredSubAccounts()
