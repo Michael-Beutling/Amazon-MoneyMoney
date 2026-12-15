@@ -1,0 +1,2 @@
+# Eingabe für: pip-compile --generate-hashes -o .github/requirements-security.txt .github/requirements-security.in
+bandit==1.9.4
