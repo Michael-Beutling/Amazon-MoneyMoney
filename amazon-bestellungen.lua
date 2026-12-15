@@ -10108,22 +10108,42 @@ function orderCtxForInvoiceDiscovery(order)
   }
 end
 
+function decodeAmazonHtmlEntities(text)
+  if type(text) ~= 'string' then
+    return text
+  end
+  return text
+    :gsub("&quot;", '"')
+    :gsub("&#34;", '"')
+    :gsub("&amp;", "&")
+    :gsub("&#38;", "&")
+    :gsub("\\/", "/")
+end
+
 function extractInvoicePopoverUrlFromAttr(raw)
   if type(raw) ~= 'string' or raw == '' then
     return nil
   end
+  -- Attr may be JSON or HTML-entity JSON (&quot; / &amp;). Do not stop at '&'.
   local url = raw:match('"url"%s*:%s*"([^"]+)"')
   if url == nil then
-    url = raw:match("&quot;url&quot;%s*:%s*&quot;([^&]+)&quot;")
+    url = raw:match("&quot;url&quot;%s*:%s*&quot;(.-)&quot;")
   end
   if type(url) ~= 'string' or url == '' then
     return nil
   end
-  url = url:gsub("&amp;", "&"):gsub("\\/", "/")
+  url = decodeAmazonHtmlEntities(url)
   if not url:find("invoice/popover", 1, true) then
     return nil
   end
   return url
+end
+
+function buildInvoicePopoverUrl(orderCode)
+  if type(orderCode) ~= 'string' or orderCode == '' then
+    return nil
+  end
+  return "/your-orders/invoice/popover?orderId="..orderCode
 end
 
 function collectInvoicePopoverUrlsFromListHtml(html)
@@ -10225,6 +10245,36 @@ function discoverInvoicesFromPopoverUrl(popoverUrl, orderCtxBase)
   rememberInvoiceDocuments(extractInvoiceCandidates(popHtml, ctx))
 end
 
+function resolveOrderDateForInvoice(order, html, orderCode)
+  if type(order) == 'table'
+      and type(order.bookingDate) == 'number'
+      and order.bookingDate ~= invalidDate then
+    return order.bookingDate
+  end
+  if html ~= nil and type(orderCode) == 'string' then
+    local hint = nil
+    html:xpath('.//div[contains(@class,"order-card") or contains(@class,"a-box") or contains(@class,"js-order-card")]'):each(function(_, card)
+      local blob = card:html() or card:text() or ''
+      if blob:find(orderCode, 1, true) then
+        local d = getOrderDateFromListCard(card)
+        if d ~= invalidDate then
+          hint = d
+          return false
+        end
+        d = parseInvoiceDateFromText(blob)
+        if d ~= nil then
+          hint = d
+          return false
+        end
+      end
+    end)
+    if hint ~= nil then
+      return hint
+    end
+  end
+  return nil
+end
+
 function discoverInvoicesFromOrderListHtml(html, kind, accountNumber)
   if html == nil then
     return
@@ -10240,13 +10290,12 @@ function discoverInvoicesFromOrderListHtml(html, kind, accountNumber)
     local orderCode = orderCodeFromInvoicePopoverUrl(popoverUrl)
     if orderCode ~= nil then
       local order = LocalStorage and LocalStorage.OrderCache and LocalStorage.OrderCache[orderCode]
-      local orderDate = order and order.bookingDate
-      if type(orderDate) ~= 'number' or orderDate == invalidDate then
-        orderDate = nil
-      end
-      if orderDate == nil then
-        -- fall back: skip until bookingDate known from list card parse
-      else
+      local orderDate = resolveOrderDateForInvoice(order, html, orderCode)
+      if orderDate ~= nil then
+        if type(order) == 'table'
+            and (type(order.bookingDate) ~= 'number' or order.bookingDate == invalidDate) then
+          order.bookingDate = orderDate
+        end
         local productName = firstOrderProductName(order)
           or productNameHintFromOrderListHtml(html, orderCode)
         discoverInvoicesFromPopoverUrl(popoverUrl, {
@@ -10256,6 +10305,8 @@ function discoverInvoicesFromOrderListHtml(html, kind, accountNumber)
           accountNumber = accountNumber or (order and order.accountNumber),
           productName = productName,
         })
+      else
+        logDebug("invoice list skip no orderDate", orderCode)
       end
     end
   end
@@ -10263,13 +10314,39 @@ end
 
 function discoverInvoicesFromOrderDetails(order, html)
   local ctx = orderCtxForInvoiceDiscovery(order)
-  if ctx == nil or html == nil then
+  if ctx == nil then
     return
   end
-  rememberInvoiceDocuments(extractInvoiceCandidates(html, ctx))
-  local urls = collectInvoicePopoverUrlsFromListHtml(html)
-  for _, popoverUrl in ipairs(urls) do
-    discoverInvoicesFromPopoverUrl(popoverUrl, ctx)
+  local urls = {}
+  if html ~= nil then
+    rememberInvoiceDocuments(extractInvoiceCandidates(html, ctx))
+    urls = collectInvoicePopoverUrlsFromListHtml(html)
+    for _, popoverUrl in ipairs(urls) do
+      discoverInvoicesFromPopoverUrl(popoverUrl, ctx)
+    end
+  end
+  -- Details pages often only expose data-a-popover; fall back to orderId endpoint.
+  if #urls == 0 then
+    local fallback = buildInvoicePopoverUrl(ctx.orderCode)
+    if fallback ~= nil then
+      discoverInvoicesFromPopoverUrl(fallback, ctx)
+    end
+  end
+end
+
+function discoverInvoicesFromOrderCache(now)
+  if type(LocalStorage) ~= 'table' or type(LocalStorage.OrderCache) ~= 'table' then
+    return
+  end
+  now = now or os.time()
+  for orderCode, order in pairs(LocalStorage.OrderCache) do
+    local ctx = orderCtxForInvoiceDiscovery(order)
+    if ctx ~= nil and invoiceDateWithinFilterMonths(ctx.orderDate, now) then
+      local url = buildInvoicePopoverUrl(orderCode)
+      if url ~= nil then
+        discoverInvoicesFromPopoverUrl(url, ctx)
+      end
+    end
   end
 end
 
@@ -10402,9 +10479,20 @@ function FetchStatements(accounts, knownIdentifiers)
   if type(accounts) ~= 'table' or accounts[1] == nil then
     return "Amazon: Kein Konto für den Rechnungsabruf."
   end
+  -- Document-only sessions never ran list/detail discovery; harvest from OrderCache.
+  if type(LocalStorage) == 'table' then
+    local existing = listStoredInvoiceDocuments({})
+    if #existing == 0 then
+      print("Amazon: Rechnungs-Metadaten nachladen…")
+      discoverInvoicesFromOrderCache(os.time())
+    end
+  end
   local knownSet = buildKnownInvoiceIdentifierSet(knownIdentifiers)
   local statements = {}
-  for _, meta in ipairs(listStoredInvoiceDocuments({})) do
+  local listed = listStoredInvoiceDocuments({})
+  print("Amazon: Rechnungen verfügbar=", #listed, "bekannt=", 
+    type(knownIdentifiers) == 'table' and #knownIdentifiers or 0)
+  for _, meta in ipairs(listed) do
     if not knownSet[meta.identifier] then
       local account = resolveInvoiceAccount(accounts, meta)
       local pdf = GetStatement(account, meta.identifier)
