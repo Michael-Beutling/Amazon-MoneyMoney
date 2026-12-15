@@ -14,7 +14,7 @@
 
 - Single-file plugin: nur `amazon-bestellungen.lua` (+ Tests/README/Fixtures)
 - Nur echte Rechnungen: Label Rechnung / Invoice / Tax Invoice; sonst verwerfen
-- Antwort nur mit `%PDF`-Signatur (oder MIME `application/pdf`) akzeptieren
+- Antwort nur mit `%PDF`-Signatur akzeptieren (MIME allein reicht nicht)
 - Dateiname: `YYYYMMDD Produkt.pdf` (Rechnungsdatum HTML → sonst Bestelldatum; Produkt = erster Artikel der Rechnung, max. 60 Zeichen)
 - Identifier: Amazon-Dokument-ID bevorzugt, sonst `orderCode` + normalisierte URL (ohne volatile Query)
 - Kontonotizen: `invoiceAccounts` = `all`|`personal`|`business` (Default `all`); `invoiceFiltersMonths` ≥ 0 (Default `0`)
@@ -33,7 +33,8 @@
 | `test/fixtures/amazon_invoice_links_rejected.html` | Lieferschein/Versandbeleg/Summary ohne echte Rechnung |
 | `test/test_invoice_settings.lua` | `invoiceAccounts` / `invoiceFiltersMonths` |
 | `test/test_invoice_extract.lua` | Label-Filter, Datum, Dateiname, Identifier, Allowlist |
-| `test/test_invoice_statements.lua` | Cache, GetAvailableStatements, GetStatement, FetchStatements |
+| `test/test_invoice_cache.lua` | `LocalStorage.invoiceDocuments` Merge/Filter |
+| `test/test_invoice_statements.lua` | GetAvailableStatements, GetStatement, FetchStatements |
 | `README.md` | Kontonotizen + Dokumentenabruf dokumentieren |
 
 ---
@@ -45,13 +46,13 @@
 - Test: `test/test_invoice_settings.lua`
 
 **Interfaces:**
-- Consumes: `applyAccountAttribute`, `resetAccountNoteSettings`, `configDefaults`
+- Consumes: `applyAccountAttribute`, `resetAccountNoteSettings`, `configDefaults`, `addCalendarMonths`, `invalidDate`
 - Produces:
   - `config.invoiceAccounts` (string, default `"all"`)
   - `config.invoiceFiltersMonths` (number, default `0`)
   - `normalizeInvoiceAccounts(value) -> "all"|"personal"|"business"`
   - `invoiceAccountKindAllowed(kind) -> boolean`
-  - `invoiceDateWithinFilterMonths(posixDate, now) -> boolean`
+  - `invoiceDateWithinFilterMonths(posixDate, now) -> boolean` (Kalendermonate, analog `orderOutsideScanFiltersMonths`)
 
 - [ ] **Step 1: Failing test schreiben**
 
@@ -93,7 +94,9 @@ print("test_invoice_settings: OK")
 
 - [ ] **Step 2: Test ausführen (muss fehlschlagen)**
 
-Run: `./test/run.sh test/test_invoice_settings.lua`Expected: FAIL (`normalizeInvoiceAccounts` nil / not defined)
+Run: `./test/run.sh test/test_invoice_settings.lua`
+
+Expected: FAIL (`normalizeInvoiceAccounts` nil / not defined)
 
 - [ ] **Step 3: Minimale Implementierung**
 
@@ -138,21 +141,35 @@ end
 
 function invoiceDateWithinFilterMonths(posixDate, now)
   local months=tonumber(config.invoiceFiltersMonths) or 0
+  if months < 0 then
+    print("invoiceFiltersMonths < 0 ignored; using 0")
+    months=0
+  end
   if months <= 0 then
     return true
   end
-  if type(posixDate) ~= 'number' or posixDate <= 0 then
+  if type(posixDate) ~= 'number' or posixDate <= 0 or posixDate == invalidDate then
     return false
   end
   now = now or os.time()
-  local cutoff = now - (months * 30 * const.daySeconds)
+  local cutoff=addCalendarMonths(now, -months)
+  if type(cutoff) ~= 'number' then
+    return false
+  end
+  local parts=os.date('*t', cutoff)
+  cutoff=os.time({
+    year=parts.year, month=parts.month, day=parts.day,
+    hour=0, min=0, sec=0,
+  })
   return posixDate >= cutoff
 end
 ```
 
 - [ ] **Step 4: Test erneut (PASS)**
 
-Run: `./test/run.sh test/test_invoice_settings.lua`Expected: `test_invoice_settings: OK`
+Run: `./test/run.sh test/test_invoice_settings.lua`
+
+Expected: `test_invoice_settings: OK`
 
 - [ ] **Step 5: Commit**
 
@@ -254,7 +271,7 @@ local orderCtx = {
 
 local f = assert(io.open("test/fixtures/amazon_invoice_links_retail.html", "rb"))
 local retail = f:read("*all"); f:close()
-local html = HTML(retail)
+local html = mm.HTML(retail)
 local found = env.extractInvoiceCandidates(html, orderCtx)
 assert(#found >= 1)
 assert(found[1].filename == nil)
@@ -265,7 +282,7 @@ assert(env.sanitizeInvoiceProductName("", "303-1234567-8901234")
 
 local rf = assert(io.open("test/fixtures/amazon_invoice_links_rejected.html", "rb"))
 local rejectedHtml = rf:read("*all"); rf:close()
-local rejected = env.extractInvoiceCandidates(HTML(rejectedHtml), orderCtx)
+local rejected = env.extractInvoiceCandidates(mm.HTML(rejectedHtml), orderCtx)
 assert(#rejected == 0)
 
 local bad = env.normalizeInvoiceDownloadUrl(
@@ -277,7 +294,9 @@ print("test_invoice_extract: OK")
 
 - [ ] **Step 2: Test ausführen (FAIL)**
 
-Run: `./test/run.sh test/test_invoice_extract.lua`Expected: FAIL (Funktionen fehlen)
+Run: `./test/run.sh test/test_invoice_extract.lua`
+
+Expected: FAIL (Funktionen fehlen)
 
 - [ ] **Step 3: Implementierung**
 
@@ -390,7 +409,7 @@ end
 
 function buildInvoiceFilename(meta)
   local ts = meta.invoiceDate or meta.orderDate
-  if type(ts) ~= 'number' then
+  if type(ts) ~= 'number' or ts == invalidDate then
     error("buildInvoiceFilename: invoiceDate/orderDate required")
   end
   local ymd = os.date("%Y%m%d", ts)
@@ -419,14 +438,18 @@ function extractInvoiceCandidates(html, orderCtx)
       return
     end
     local surrounding = anchor:xpath('./ancestor::*[1]'):text() or label
-    local invoiceDate = parseInvoiceDateFromText(surrounding) or orderDate
-    if type(invoiceDate) ~= 'number' then
+    local invoiceDate = parseInvoiceDateFromText(surrounding)
+    if invoiceDate == nil then
+      invoiceDate = orderDate
+    end
+    if type(invoiceDate) ~= 'number' or invoiceDate == invalidDate then
       return
     end
     if not invoiceDateWithinFilterMonths(invoiceDate, os.time()) then
       return
     end
     local documentId = url:match("[?&]documentID=([^&]+)")
+      or url:match("[?&]documentId=([^&]+)")
       or url:match("/download/([^/?#]+)")
     local meta = {
       documentId = documentId,
@@ -446,7 +469,7 @@ function extractInvoiceCandidates(html, orderCtx)
 end
 ```
 
-Hinweis: Wenn Live-HTML andere DOM-Strukturen nutzt (Popover/JSON), Fixtures und XPath in einem Folge-Commit anpassen — die Label-/URL-Regeln bleiben.
+Live-DOM (Popover/JSON) ggf. in Folge-Commit anpassen; Label-/URL-Regeln bleiben.
 
 - [ ] **Step 4: Test PASS**
 
@@ -474,8 +497,8 @@ EOF
 ### Task 3: Cache + Hook in Bestelldetails
 
 **Files:**
-- Modify: `amazon-bestellungen.lua` (`AMAZON_LOGIN_STATE_KEYS`, `getOrderDetails` / `applyParsedOrderDetailsRoot`, neue Remember-Hilfen)
-- Test: erweitere `test/test_invoice_extract.lua` oder neues `test/test_invoice_cache.lua`
+- Modify: `amazon-bestellungen.lua` (`AMAZON_LOGIN_STATE_KEYS`, `getOrderDetails`, Remember-Hilfen)
+- Create: `test/test_invoice_cache.lua`
 
 **Interfaces:**
 - Consumes: `extractInvoiceCandidates`, `invoiceAccountKindAllowed`, `invoiceDateWithinFilterMonths`
@@ -580,9 +603,10 @@ function firstOrderProductName(order)
   if type(order) ~= 'table' or type(order.orderPositions) ~= 'table' then
     return nil
   end
+  -- Positions use purpose (not name); see getPositionsFromDetails.
   for _, pos in ipairs(order.orderPositions) do
-    if type(pos) == 'table' and type(pos.name) == 'string' and pos.name ~= '' then
-      return pos.name
+    if type(pos) == 'table' and type(pos.purpose) == 'string' and pos.purpose ~= '' then
+      return pos.purpose
     end
   end
   return nil
@@ -594,7 +618,7 @@ function orderCtxForInvoiceDiscovery(order)
   end
   local kind = order.subAccountKind
   if kind ~= 'personal' and kind ~= 'business' then
-    kind = 'personal'
+    return nil
   end
   local orderDate = order.bookingDate
   if type(orderDate) ~= 'number' or orderDate == invalidDate then
@@ -618,16 +642,12 @@ function discoverInvoicesFromOrderDetails(order, html)
 end
 ```
 
-3. In `getOrderDetails`, nach erfolgreichem `tryParseOrderDetailsHtml` (wenn `parsed == true`) und solange `html` die NodeSet-Wurzel ist — Discovery braucht HTML-NodeSet. `connectShopWithCheck` liefert bereits geparstes HTML:
-
-Am Ende von `getOrderDetails` vor `return parsed`, wenn `parsed == true` und `html ~= nil`:
+3. Am Ende von `getOrderDetails` vor `return parsed` (html ist das NodeSet von `connectShopWithCheck`):
 ```lua
   if parsed == true then
     discoverInvoicesFromOrderDetails(order, html)
   end
 ```
-
-Falls `html` hier nur Content-String wäre: sicherstellen, dass die NodeSet-Variable (Ergebnis von `connectShopWithCheck`) übergeben wird — im aktuellen Code ist `html` das Parse-Ergebnis.
 
 - [ ] **Step 4: PASS** — `./test/run.sh test/test_invoice_cache.lua`
 
@@ -653,10 +673,11 @@ EOF
 - Test: `test/test_invoice_statements.lua` (PDF-Erkennung + Stub-Connection)
 
 **Interfaces:**
-- Consumes: `ensureAmazonShopConnection`, `absoluteAmazonUrl`, `listStoredInvoiceDocuments`
+- Consumes: `connectShopRaw` (stubbar wie ABA-Tests), `absoluteAmazonUrl`, `listStoredInvoiceDocuments`
 - Produces:
-  - `isPdfResponse(content, mimeType) -> boolean`
+  - `isPdfResponse(content) -> boolean` — nur `%PDF-` (Spec: kein Erfolg ohne Signatur)
   - `downloadInvoicePdf(url) -> content|nil, err`
+  - `lookupInvoiceDocument(identifier) -> meta|nil`
   - `GetStatement(account, statementId) -> pdf|error string`
 
 - [ ] **Step 1: Failing test**
@@ -666,24 +687,18 @@ package.path = "./test/?.lua;" .. package.path
 local mm = require("mm_shim")
 local env = mm.loadPlugin("amazon-bestellungen.lua")
 
-assert(env.isPdfResponse("%PDF-1.4\n...", "application/pdf") == true)
-assert(env.isPdfResponse("<html>", "text/html") == false)
-assert(env.isPdfResponse(nil, "application/pdf") == false)
+assert(env.isPdfResponse("%PDF-1.4\n...") == true)
+assert(env.isPdfResponse("<html>") == false)
+assert(env.isPdfResponse(nil) == false)
 
--- Stub connection:request
-env.ensureAmazonShopConnection = function() end
-env.connection = {
-  request = function(_, method, url)
-    assert(method == "GET")
-    if url:find("INV-OK", 1, true) then
-      return "%PDF-1.7\nok", "binary", "application/pdf", "x.pdf", {}
-    end
-    return "<html>login</html>", "utf-8", "text/html", nil, {}
-  end,
-  getCookies = function() return "" end,
-  setCookie = function() end,
-  getBaseURL = function() return "https://www.amazon.de/" end,
-}
+-- connection is local in the plugin; stub connectShopRaw (existing harness pattern).
+env.connectShopRaw = function(method, urlArg)
+  assert(method == "GET")
+  if tostring(urlArg):find("INV-OK", 1, true) then
+    return "%PDF-1.7\nok", "binary"
+  end
+  return "<html>login</html>", "utf-8"
+end
 local pdf, err = env.downloadInvoicePdf(
   "https://www.amazon.de/gp/invoice/download.html?documentID=INV-OK")
 assert(pdf ~= nil and pdf:sub(1,5) == "%PDF-")
@@ -694,39 +709,49 @@ assert(pdf == nil)
 print("test_invoice_statements_pdf: OK")
 ```
 
-(Später in derselben Datei FetchStatements-Tests ergänzen.)
+FetchStatements-Tests in Task 5 in derselben Datei ergänzen.
 
 - [ ] **Step 2: FAIL** — Funktionen fehlen
 
 - [ ] **Step 3: Implementierung**
 
 ```lua
-function isPdfResponse(content, mimeType)
-  if type(content) ~= 'string' or content == '' then
-    return false
-  end
-  if content:sub(1, 5) == '%PDF-' then
-    return true
-  end
-  if type(mimeType) == 'string' and mimeType:lower():find('application/pdf', 1, true) then
-    return content:sub(1, 5) == '%PDF-'
-  end
-  return false
+function isPdfResponse(content)
+  return type(content) == 'string' and content:sub(1, 5) == '%PDF-'
 end
 
 function downloadInvoicePdf(url)
-  local abs
-  local ok, result = pcall(absoluteAmazonUrl, url)
-  if not ok or type(result) ~= 'string' then
+  local ok, abs = pcall(absoluteAmazonUrl, url)
+  if not ok or type(abs) ~= 'string' then
     return nil, "ungültige Rechnungs-URL"
   end
-  abs = result
-  ensureAmazonShopConnection()
-  local content, charset, mimeType = connection:request("GET", abs)
-  if isPdfResponse(content, mimeType) then
+  -- connectShopRaw is stubbable offline; do not use connectShop (HTML parse).
+  local content = connectShopRaw("GET", abs)
+  if isPdfResponse(content) then
     return content, nil
   end
   return nil, "Antwort ist kein PDF"
+end
+
+function lookupInvoiceDocument(identifier)
+  if type(identifier) ~= 'string' or identifier == '' then
+    return nil
+  end
+  local docs = LocalStorage and LocalStorage.invoiceDocuments
+  if type(docs) ~= 'table' then
+    return nil
+  end
+  local meta = docs[identifier]
+  if type(meta) == 'table' and type(meta.url) == 'string' then
+    return meta
+  end
+  for _, candidate in pairs(docs) do
+    if type(candidate) == 'table' and candidate.identifier == identifier
+        and type(candidate.url) == 'string' then
+      return candidate
+    end
+  end
+  return nil
 end
 
 function GetStatement(account, statementId)
@@ -737,18 +762,8 @@ function GetStatement(account, statementId)
   if type(id) ~= 'string' or id == '' then
     return "Amazon: Rechnungs-ID fehlt."
   end
-  local meta = LocalStorage and LocalStorage.invoiceDocuments
-    and LocalStorage.invoiceDocuments[id]
-  if type(meta) ~= 'table' or type(meta.url) ~= 'string' then
-    -- Identifier may be orderCode|url form stored as key
-    for _, candidate in pairs((LocalStorage and LocalStorage.invoiceDocuments) or {}) do
-      if candidate.identifier == id then
-        meta = candidate
-        break
-      end
-    end
-  end
-  if type(meta) ~= 'table' or type(meta.url) ~= 'string' then
+  local meta = lookupInvoiceDocument(id)
+  if meta == nil then
     return "Amazon: Unbekannte Rechnungs-ID."
   end
   if not invoiceAccountKindAllowed(meta.accountKind) then
@@ -764,8 +779,6 @@ function GetStatement(account, statementId)
   return "Amazon: Rechnungs-Download fehlgeschlagen ("..tostring(err)..")."
 end
 ```
-
-Hinweis: `connection:request` 5 Rückgabewerte — in Tests stubben. Nicht `connectShop` verwenden (parst HTML).
 
 - [ ] **Step 4: PASS**
 
@@ -867,16 +880,42 @@ function buildKnownInvoiceIdentifierSet(knownIdentifiers)
   return knownSet
 end
 
+function invoiceMetaMatchesAccount(meta, account)
+  if type(account) ~= 'table' or type(account.accountNumber) ~= 'string' then
+    return true
+  end
+  if type(meta.accountNumber) ~= 'string' or meta.accountNumber == '' then
+    return true
+  end
+  return meta.accountNumber == account.accountNumber
+end
+
+function resolveInvoiceAccount(accounts, meta)
+  if type(accounts) ~= 'table' then
+    return nil
+  end
+  if type(meta) == 'table' and type(meta.accountNumber) == 'string' then
+    for _, acc in ipairs(accounts) do
+      if type(acc) == 'table' and acc.accountNumber == meta.accountNumber then
+        return acc
+      end
+    end
+  end
+  return accounts[1]
+end
+
 function GetAvailableStatements(account, since)
   local list = listStoredInvoiceDocuments({ since = since })
   local statements = {}
   for _, meta in ipairs(list) do
-    table.insert(statements, {
-      id = meta.identifier,
-      name = buildInvoiceFilename(meta):gsub("%.pdf$", ""),
-      periodEnd = os.date("%Y-%m-%d", meta.invoiceDate or meta.orderDate),
-      formats = "PDF",
-    })
+    if invoiceMetaMatchesAccount(meta, account) then
+      table.insert(statements, {
+        id = meta.identifier,
+        name = buildInvoiceFilename(meta):gsub("%.pdf$", ""),
+        periodEnd = os.date("%Y-%m-%d", meta.invoiceDate or meta.orderDate),
+        formats = "PDF",
+      })
+    end
   end
   return statements
 end
@@ -885,25 +924,15 @@ function FetchStatements(accounts, knownIdentifiers)
   if type(accounts) ~= 'table' or accounts[1] == nil then
     return "Amazon: Kein Konto für den Rechnungsabruf."
   end
-  ensureAmazonShopConnection()
   local knownSet = buildKnownInvoiceIdentifierSet(knownIdentifiers)
   local statements = {}
   for _, meta in ipairs(listStoredInvoiceDocuments({})) do
     if not knownSet[meta.identifier] then
-      local pdf = GetStatement(accounts[1], meta.identifier)
+      local account = resolveInvoiceAccount(accounts, meta)
+      local pdf = GetStatement(account, meta.identifier)
       if type(pdf) ~= 'string' or not isPdfResponse(pdf) then
-        -- skip failed item; continue others (no silent success entry)
         print("Amazon invoice skip:", meta.identifier, pdf)
       else
-        local account = accounts[1]
-        if type(meta.accountNumber) == 'string' then
-          for _, acc in ipairs(accounts) do
-            if acc.accountNumber == meta.accountNumber then
-              account = acc
-              break
-            end
-          end
-        end
         table.insert(statements, {
           pdf = pdf,
           identifier = meta.identifier,
@@ -923,15 +952,14 @@ function FetchStatements(accounts, knownIdentifiers)
 end
 ```
 
-`EndSession`: Remote-Logout-Block entfernen oder fest an `false` koppeln mit Kommentar:
+`EndSession`: Remote-Logout entfernen (BoA/Presidential: MoneyMoney ruft Statements danach auf):
 
 ```lua
 function EndSession ()
   clearAccountSetupState()
   tryCompleteInitialSync(os.time(), true)
-  -- MoneyMoney can call GetAvailableStatements/GetStatement/FetchStatements
-  -- after EndSession. Do not remote-sign-out: cookies stay in LocalStorage and
-  -- ensureAmazonShopConnection restores them. (BoA/Presidential pattern.)
+  -- Do not remote-sign-out: MoneyMoney may call FetchStatements after EndSession.
+  -- Cookies remain in LocalStorage; ensureAmazonShopConnection / connectShopRaw restore them.
   if type(LocalStorage) == 'table' then
     suspendAmazonLoginState(LocalStorage)
   end
@@ -979,18 +1007,20 @@ EOF
 | --- | --- |
 | Echte Rechnungen inkl. Marketplace, Label-Filter | 2 |
 | `%PDF`-Check, kein PDF-Text-Parsing | 4 |
-| Mehrere PDFs → Dateiname vom ersten Produkt der Rechnung | 2+3 (`productName` im orderCtx; bei mehreren Links gleicher orderCtx bis DOM Produkt-pro-Link liefert) |
+| Mehrere PDFs → Dateiname vom ersten Produkt (`purpose`) der Rechnung | 2+3 |
+| Spec-Einheit `normalizeInvoiceMeta` | 2 (`normalizeInvoiceDownloadUrl` + Identifier/Dateiname) |
 | Discovery beim Umsatzabruf, PDF nur Dokumentenabruf | 3+5 |
-| Datum HTML → sonst Bestelldatum | 2 |
-| Privat + Business | 1+3 (`accountKind`) |
-| `invoiceAccounts`, `invoiceFiltersMonths` | 1+3+5 |
+| Datum HTML → sonst Bestelldatum; `invalidDate` verwerfen | 2 |
+| Privat + Business (`subAccountKind` Pflicht, kein Default personal) | 1+3 |
+| `invoiceAccounts`, `invoiceFiltersMonths` (Kalendermonate wie `scanFiltersMonths`) | 1+3+5 |
 | Identifier stabil / knownIdentifiers | 2+5 |
 | Allowlist Host | 2 |
+| Kontozuordnung in GetAvailableStatements/FetchStatements | 5 |
 | Fehler ohne Dummies | 2–5 |
-| Offline-Tests | 1–5 |
+| Offline-Tests (`mm.HTML`, `connectShopRaw`-Stub) | 1–5 |
 | Keine Browser-Extension-Änderung | — (Abgrenzung) |
-| EndSession vs. Statement-Abruf | 5 |
+| EndSession ohne Remote-Logout | 5 |
 
 ## Placeholder scan
 
-Keine TBD/TODO in den Steps; Fixtures sind synthetisch und bewusst als Ausgangspunkt markiert — Live-DOM-Nachzug ist ein konkreter Follow-up-Commit innerhalb Task 2/3, keine offene Spec-Lücke.
+Keine TBD/TODO in den Steps. Synthetische Fixtures sind Ausgangspunkt; Live-DOM-Nachzug = Folge-Commit in Task 2/3.
