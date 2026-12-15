@@ -175,6 +175,37 @@ assert(close(sum(duplicateContext.transactions),0),
 assert(close(duplicateContext.transactions[2].amount,20),
   "period offset counts the similar purchase only once")
 
+-- Missing period backfill must use MoneyMoney similarity keys, not only
+-- identity hashes (order number differs → different identity, same key).
+local similarDate=os.time({year=2026,month=8,day=12,hour=12})
+local kept={
+  name="Item A",purpose="Item A",amount=-20,bookingDate=similarDate,
+  endToEndReference="303-4444444-4444444",
+}
+local similarOtherOrder={
+  name="Item A",purpose="Item A",amount=-20,bookingDate=similarDate,
+  endToEndReference="303-5555555-5555555",
+}
+local similarOrder={
+  orderCode="303-5555555-5555555",
+  accountNumber="test@example.com",
+  subAccountKind="personal",
+}
+env.rememberOrderTransactions(similarOrder,"test@example.com",{similarOtherOrder},1,true)
+local savedOrderCache=env.LocalStorage.OrderCache
+env.LocalStorage.OrderCache={["303-5555555-5555555"]=similarOrder}
+local missingCtx={
+  accountNumber="test@example.com",
+  transactions={kept},
+  now=similarDate,
+}
+local profile=env.ledgerModeProfile("monthly")
+assert(env.appendMissingPeriodContraTransactions(missingCtx,profile)==0,
+  "similar stored purchase must not create a second Sammelbuchung")
+assert(#missingCtx.transactions==1,
+  "missing period backfill must leave only the already-emitted purchase")
+env.LocalStorage.OrderCache=savedOrderCache
+
 -- Equal refunds emitted in separate batches need distinct, replayable contras.
 local order={}
 local code="303-3333333-3333333"
@@ -200,5 +231,313 @@ assert(#env.cachedOrderTransactionsForAccount(order,"test@example.com")==5,
 env.resetAccountNoteSettings()
 assert(env.defaultAccountAttributes().ledgerMode=="normal","default account note")
 assert(env.isSupportedAccountAttributeKey("ledgerMode"),"ledgerMode is supported")
+
+-- Switching to mix after a normal import must emit only the missing Gegenbuchung.
+local normalBeforeMix=refresh("normal")
+assert(close(sum(normalBeforeMix.transactions),-39.99),
+  "normal baseline before mix backfill")
+local knownAfterNormal={}
+for _,transaction in ipairs(normalBeforeMix.transactions) do
+  if type(transaction.transactionId)=="string" then
+    knownAfterNormal[transaction.transactionId]=true
+  end
+end
+local mixBackfill=env.RefreshAccount({
+  accountNumber="test@example.com",
+  owner="test@example.com",
+  attributes={ledgerMode="mix"},
+},os.time()-7*86400,function(id)
+  if knownAfterNormal[id] then return id end
+  return nil
+end)
+local backfillContra=0
+local backfillPurchase=0
+for _,transaction in ipairs(mixBackfill.transactions) do
+  if transaction.name=="Amazon Gegenbuchung" then
+    backfillContra=backfillContra+1
+  else
+    backfillPurchase=backfillPurchase+1
+  end
+end
+assert(backfillPurchase==0,
+  "mix backfill must not re-emit already known purchases")
+assert(backfillContra==3,
+  "mix backfill must emit one Gegenbuchung per unbalanced booking date")
+assert(close(sum(mixBackfill.transactions),39.99),
+  "mix backfill must balance the previously emitted purchases")
+
+-- A second mix refresh must not invent another Gegenbuchung.
+local mixAgain=env.RefreshAccount({
+  accountNumber="test@example.com",
+  owner="test@example.com",
+  attributes={ledgerMode="mix"},
+},os.time()-7*86400,function() return nil end)
+assert(#mixAgain.transactions==0,
+  "balanced mix snapshot must stay quiet on later refreshes")
+
+-- A fresh refund in the same mix backfill pass still gets its own Gegenbuchung,
+-- and the older purchase remains balanced by the backfill.
+local refundDate=os.time({year=2026,month=11,day=1,hour=12})
+refresh("normal")
+local orderWithNewRefund=env.LocalStorage.OrderCache["303-2222222-2222222"]
+orderWithNewRefund.refundTransactions={
+  [refundDate]={[500]={}},
+}
+local mixWithRefund=env.RefreshAccount({
+  accountNumber="test@example.com",
+  owner="test@example.com",
+  attributes={ledgerMode="mix"},
+},os.time()-7*86400,function() return nil end)
+local refundLines=0
+local contraLines=0
+for _,transaction in ipairs(mixWithRefund.transactions) do
+  if transaction.name=="Amazon Gegenbuchung" then
+    contraLines=contraLines+1
+  elseif transaction.bookingDate==refundDate then
+    refundLines=refundLines+1
+  end
+end
+assert(refundLines==1,"mix backfill pass still emits the new refund")
+assert(contraLines>=2,
+  "mix backfill plus new refund must emit Gegenbuchungen for both")
+-- Already booked purchases stay in MoneyMoney; this batch only sends the new
+-- refund (net zero with its Gegenbuchung) plus the missing purchase offsets.
+assert(close(sum(mixWithRefund.transactions),39.99),
+  "mix backfill with a new refund must offset the prior normal purchases")
+
+-- Switching to monthly after a normal import emits only period offsets.
+local normalBeforeMonthly=refresh("normal")
+assert(close(sum(normalBeforeMonthly.transactions),-39.99),
+  "normal baseline before monthly backfill")
+local knownAfterNormalMonthly={}
+for _,transaction in ipairs(normalBeforeMonthly.transactions) do
+  if type(transaction.transactionId)=="string" then
+    knownAfterNormalMonthly[transaction.transactionId]=true
+  end
+end
+local monthlySwitch=env.RefreshAccount({
+  accountNumber="test@example.com",
+  owner="test@example.com",
+  attributes={ledgerMode="monthly"},
+},os.time()-7*86400,function(id)
+  if knownAfterNormalMonthly[id] then return id end
+  return nil
+end)
+local monthlyOffsets=0
+local monthlyPurchases=0
+for _,transaction in ipairs(monthlySwitch.transactions) do
+  if transaction.name:find("Amazon Monatsausgleich",1,true)==1 then
+    monthlyOffsets=monthlyOffsets+1
+  else
+    monthlyPurchases=monthlyPurchases+1
+  end
+end
+assert(monthlyPurchases==0,
+  "monthly backfill must not re-emit already known purchases")
+assert(monthlyOffsets==2,
+  "monthly backfill must emit one Sammelbuchung per unbalanced month")
+assert(close(sum(monthlySwitch.transactions),39.99),
+  "monthly backfill must balance the previously emitted purchases")
+
+local monthlyAgain=env.RefreshAccount({
+  accountNumber="test@example.com",
+  owner="test@example.com",
+  attributes={ledgerMode="monthly"},
+},os.time()-7*86400,function(id)
+  if knownAfterNormalMonthly[id] then return id end
+  for _,transaction in ipairs(monthlySwitch.transactions) do
+    if transaction.transactionId==id then return id end
+  end
+  return nil
+end)
+assert(#monthlyAgain.transactions==0,
+  "monthly backfill must stay quiet once period offsets are known")
+
+-- yearly backfill after normal works the same way for the whole year.
+refresh("normal")
+local yearlySwitch=env.RefreshAccount({
+  accountNumber="test@example.com",
+  owner="test@example.com",
+  attributes={ledgerMode="yearly"},
+},os.time()-7*86400,function() return nil end)
+local yearOffsets=0
+for _,transaction in ipairs(yearlySwitch.transactions) do
+  if transaction.name=="Amazon Jahresausgleich 2026" then
+    yearOffsets=yearOffsets+1
+    assert(close(transaction.amount,39.99),"yearly backfill amount")
+  else
+    error("yearly backfill must not re-emit purchases")
+  end
+end
+assert(yearOffsets==1,"yearly backfill emits one Jahresausgleich")
+
+-- A new refund during monthly backfill is offset in-batch; history still backfills.
+refresh("normal")
+local monthlyRefundDate=os.time({year=2026,month=11,day=1,hour=12})
+env.LocalStorage.OrderCache["303-2222222-2222222"].refundTransactions={
+  [monthlyRefundDate]={[500]={}},
+}
+local monthlyWithRefund=env.RefreshAccount({
+  accountNumber="test@example.com",
+  owner="test@example.com",
+  attributes={ledgerMode="monthly"},
+},os.time()-7*86400,function() return nil end)
+local sawRefund=false
+local sawMonthly=0
+for _,transaction in ipairs(monthlyWithRefund.transactions) do
+  if transaction.bookingDate==monthlyRefundDate
+      and transaction.name:find("Monatsausgleich",1,true)==nil then
+    sawRefund=true
+  end
+  if transaction.name:find("Amazon Monatsausgleich",1,true)==1 then
+    sawMonthly=sawMonthly+1
+  end
+end
+assert(sawRefund,"monthly backfill pass still emits the new refund")
+assert(sawMonthly==3,
+  "monthly backfill plus refund emits Sep/Oct history and Nov refund period offsets")
+assert(close(sum(monthlyWithRefund.transactions),39.99),
+  "monthly backfill with refund must net to the prior purchase offset")
+
+local function assertNoLedgerOffsets(transactions, label)
+  for _,transaction in ipairs(transactions) do
+    assert(transaction.name~="Amazon Gegenbuchung",
+      label..": must not emit mix Gegenbuchungen")
+    assert(transaction.name:find("Amazon Monatsausgleich",1,true)~=1,
+      label..": must not emit Monatsausgleich")
+    assert(transaction.name:find("Amazon Jahresausgleich",1,true)~=1,
+      label..": must not emit Jahresausgleich")
+  end
+end
+
+-- Switching back to normal stops new offsets; old ones are left in MoneyMoney.
+refresh("mix")
+local afterMixToNormal=env.RefreshAccount({
+  accountNumber="test@example.com",
+  owner="test@example.com",
+  attributes={ledgerMode="normal"},
+},os.time()-7*86400,function() return nil end)
+assert(#afterMixToNormal.transactions==0,
+  "mix→normal with no new activity emits nothing")
+
+refresh("monthly")
+local afterMonthlyToNormal=env.RefreshAccount({
+  accountNumber="test@example.com",
+  owner="test@example.com",
+  attributes={ledgerMode="normal"},
+},os.time()-7*86400,function() return nil end)
+assert(#afterMonthlyToNormal.transactions==0,
+  "monthly→normal with no new activity emits nothing")
+
+refresh("yearly")
+local afterYearlyToNormal=env.RefreshAccount({
+  accountNumber="test@example.com",
+  owner="test@example.com",
+  attributes={ledgerMode="normal"},
+},os.time()-7*86400,function() return nil end)
+assert(#afterYearlyToNormal.transactions==0,
+  "yearly→normal with no new activity emits nothing")
+
+-- New refund after mix→normal is booked without a Gegenbuchung.
+local normalRefundDate=os.time({year=2026,month=12,day=1,hour=12})
+refresh("mix")
+env.LocalStorage.OrderCache["303-2222222-2222222"].refundTransactions={
+  [normalRefundDate]={[700]={}},
+}
+local normalAfterMixRefund=env.RefreshAccount({
+  accountNumber="test@example.com",
+  owner="test@example.com",
+  attributes={ledgerMode="normal"},
+},os.time()-7*86400,function() return nil end)
+assertNoLedgerOffsets(normalAfterMixRefund.transactions,"mix→normal refund")
+local normalRefundCount=0
+for _,transaction in ipairs(normalAfterMixRefund.transactions) do
+  if transaction.bookingDate==normalRefundDate then
+    normalRefundCount=normalRefundCount+1
+    assert(close(transaction.amount,7),"normal refund amount after leaving mix")
+  end
+end
+assert(normalRefundCount==1,"mix→normal still emits the new refund")
+
+-- New refund after monthly→normal has no period offset.
+refresh("monthly")
+env.LocalStorage.OrderCache["303-2222222-2222222"].refundTransactions={
+  [normalRefundDate]={[700]={}},
+}
+local normalAfterMonthlyRefund=env.RefreshAccount({
+  accountNumber="test@example.com",
+  owner="test@example.com",
+  attributes={ledgerMode="normal"},
+},os.time()-7*86400,function() return nil end)
+assertNoLedgerOffsets(normalAfterMonthlyRefund.transactions,"monthly→normal refund")
+assert(#normalAfterMonthlyRefund.transactions==1,
+  "monthly→normal emits only the new refund")
+
+-- Resync after leaving mix must not revive stored Gegenbuchungen.
+refresh("mix")
+local mixResyncToken="leave-mix-resync"
+local leaveMixResync=env.RefreshAccount({
+  accountNumber="test@example.com",
+  owner="test@example.com",
+  attributes={
+    ledgerMode="normal",
+    resyncDeletedTransactions=mixResyncToken,
+  },
+},os.time()-7*86400,function() return nil end)
+assertNoLedgerOffsets(leaveMixResync.transactions,"mix→normal resync")
+assert(#leaveMixResync.transactions>0,
+  "mix→normal resync still restores non-offset bookings")
+
+-- Three successive monthly runs must not invent Sammelbuchungen for already
+-- covered snapshot rows (CodeRabbit: growing amazonPeriodTransactionSet).
+do
+  local day=os.time({year=2026,month=3,day=10,hour=12})
+  local acc="test@example.com"
+  local profile=env.ledgerModeProfile("monthly")
+  env.LocalStorage.periodContraCovered=nil
+  env.LocalStorage.OrderCache={}
+  local function countPeriodOffsets(transactions)
+    local n=0
+    for _,transaction in ipairs(transactions) do
+      if env.isPeriodContraTransaction(transaction, profile) then
+        n=n+1
+      end
+    end
+    return n
+  end
+  local function storePurchase(code, amount)
+    local tx={
+      name="Item "..code,purpose="Item "..code,amount=amount,bookingDate=day,
+      endToEndReference=code,
+    }
+    local order={
+      orderCode=code,accountNumber=acc,subAccountKind="personal",
+    }
+    env.rememberOrderTransactions(order,acc,{tx},1,true)
+    env.LocalStorage.OrderCache[code]=order
+    return tx
+  end
+  local txA=storePurchase("303-7000001-0000001",-10)
+  local txB=storePurchase("303-7000002-0000002",-5)
+  local ctx1={accountNumber=acc,transactions={txA,txB},now=day}
+  env.appendPeriodContraTransactions(ctx1,profile)
+  assert(countPeriodOffsets(ctx1.transactions)==1,"run1 one period offset")
+  assert(env.appendMissingPeriodContraTransactions(ctx1,profile)==0,
+    "run1 missing adds nothing after live period offset")
+
+  local txC=storePurchase("303-7000003-0000003",-7)
+  local ctx2={accountNumber=acc,transactions={txC},now=day}
+  env.appendPeriodContraTransactions(ctx2,profile)
+  assert(env.appendMissingPeriodContraTransactions(ctx2,profile)==0,
+    "run2 must not rebuild period offset for A+B")
+  assert(countPeriodOffsets(ctx2.transactions)==1,"run2 only offsets C")
+
+  local txD=storePurchase("303-7000004-0000004",-3)
+  local ctx3={accountNumber=acc,transactions={txD},now=day}
+  env.appendPeriodContraTransactions(ctx3,profile)
+  assert(env.appendMissingPeriodContraTransactions(ctx3,profile)==0,
+    "run3 must not rebuild period offset for A+B+C")
+  assert(countPeriodOffsets(ctx3.transactions)==1,"run3 only offsets D")
+end
 
 print("test_ledger_modes OK")

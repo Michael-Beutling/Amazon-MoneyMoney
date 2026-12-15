@@ -105,29 +105,32 @@ assert(env.getOrderDetails(orderWithoutDate) == false,
 assert(orderWithoutDate.detailsParsed ~= true,
   "missing order date must not be marked as successfully parsed")
 
-local logoutClicks = 0
-env.LocalStorage = {}
-local logoutHtml = {
-  xpath = function()
-    return {
-      click = function()
-        logoutClicks = logoutClicks + 1
-        return "logout-response"
-      end,
-    }
-  end,
-}
-for index = 1, 20 do
+-- EndSession must not remote-logout: FetchStatements may run afterwards and
+-- needs LocalStorage cookies. connection is a plugin local (upvalue).
+env.LocalStorage = { cookies = "session-id=keep" }
+local remoteLogout = false
+env.connectShop = function()
+  remoteLogout = true
+  return nil
+end
+for index = 1, 40 do
   local name = debug.getupvalue(env.EndSession, index)
-  if name == "html" then
-    debug.setupvalue(env.EndSession, index, logoutHtml)
+  if name == "connection" then
+    debug.setupvalue(env.EndSession, index, { sentinel = true })
     break
   end
 end
-env.connectShop = function(response)
-  return response
-end
 env.EndSession()
-assert(logoutClicks == 1, "EndSession must activate the logout link exactly once")
+assert(remoteLogout == false, "EndSession must not remote-logout for document fetch")
+assert(env.LocalStorage.cookies == "session-id=keep", "EndSession keeps cookies")
+local connectionAfter = "missing"
+for index = 1, 40 do
+  local name, value = debug.getupvalue(env.EndSession, index)
+  if name == "connection" then
+    connectionAfter = value
+    break
+  end
+end
+assert(connectionAfter == nil, "EndSession clears connection upvalue")
 
 print("test_conformity_regressions OK")
