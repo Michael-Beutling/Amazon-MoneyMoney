@@ -184,19 +184,20 @@ oder `yearly`, entstehen die Ausgleichsbuchungen mit.
 #### Modus wechseln
 
 Von `normal` nach `mix`, `monthly` oder `yearly`: Der nächste Abruf erzeugt die
-fehlenden Ausgleichsbuchungen. Vorhandene Umsätze und Kategorien bleiben.
-Löschen oder `resetCache` sind nicht nötig. Sehr alte Importe ohne lokal
-gespeicherte Umsatzdaten können nicht nachgezogen werden; betroffene
-Bestellungen dann neu importieren.
+fehlenden Ausgleichsbuchungen. Vorhandene Umsätze und ihre Kategorien bleiben.
+Löschen oder `resetCache` sind dafür nicht nötig. Fehlen lokal gespeicherte
+Bestellumsätze (sehr alte Importe), kann der Nachlauf die betroffenen
+Bestellungen nicht ausgleichen — dann neu importieren.
 
-Von `mix`, `monthly` oder `yearly` zurück nach `normal`: Ab dann keine neuen
-Ausgleichsbuchungen. Neue Käufe und Erstattungen werden wieder wie bei `normal`
-gebucht. Alte Ausgleichsbuchungen in MoneyMoney bleiben stehen; bei Bedarf
-manuell löschen.
+Von `mix`, `monthly` oder `yearly` zurück nach `normal`: Es entstehen keine
+neuen Ausgleichsbuchungen. Neue Käufe und Erstattungen werden wieder wie bei
+`normal` gebucht. Bereits vorhandene Ausgleichsbuchungen in MoneyMoney bleiben
+stehen; bei Bedarf manuell löschen.
 
-Zwischen `monthly` und `yearly`: Alte Sammelbuchungen bleiben stehen.
-Unerwünschte Sammelbuchungen in MoneyMoney löschen. Danach legt der Abruf die
-Sammelbuchungen der neuen Periode an.
+Zwischen `monthly` und `yearly` (beide Richtungen): Alte Sammelbuchungen bleiben
+stehen. Unerwünschte Sammelbuchungen in MoneyMoney löschen, danach `resetCache`
+setzen und die Historie neu einlesen. Sonst bleiben die Umsätze als ausgeglichen
+vermerkt, und es entsteht keine Sammelbuchung der anderen Periode.
 
 Zwischen `normal` und `inverse`: Betroffene Umsätze in MoneyMoney löschen,
 danach `resetCache` auf einen neuen Wert setzen und das Konto mehrfach
@@ -210,18 +211,17 @@ Identische Zeilen (gleicher Buchungstag, Betrag, Name, Verwendungszweck) zählen
 nur einmal. Bei Saldo null entsteht keine Sammelbuchung. Buchungstag ist das
 Periodenende, höchstens heute.
 
-Kommt später im gleichen Monat oder Jahr ein neuer Umsatz hinzu, kann eine
-weitere Sammelbuchung nur für diesen Teil entstehen. Der Saldo bleibt
-ausgeglichen.
+Kommt später im gleichen Monat oder Jahr ein neuer Umsatz hinzu, entsteht eine
+weitere Sammelbuchung nur für diesen Teil. Der Saldo bleibt ausgeglichen.
 
 `resyncDeletedTransactions` stellt gelöschte Sammelbuchungen nicht wieder her.
-Ein normaler Abruf mit `monthly` oder `yearly` kann fehlende Sammelbuchungen
-aus den gespeicherten Bestellumsätzen erneut erzeugen.
+Ein normaler Abruf erzeugt sie auch nicht erneut, sobald die Umsätze einmal als
+ausgeglichen vermerkt sind. Zum Neuaufbau: unerwünschte Sammelbuchungen löschen,
+`resetCache` setzen und die Historie neu einlesen.
 
-`resetCache` ist zum Wiederherstellen gelöschter Sammelbuchungen ungeeignet:
+`resetCache` ohne vorheriges Löschen der alten Sammelbuchungen ist ungeeignet:
 Ähnliche Umsätze können zusammengefasst werden, und neben einer alten
-Sammelbuchung kann eine neue mit anderer Kennung entstehen. Alte Sammelbuchungen
-vor dem Neuimport löschen.
+Sammelbuchung kann eine neue mit anderer Kennung entstehen.
 
 ## Umlaute und gelöschte Umsätze
 
