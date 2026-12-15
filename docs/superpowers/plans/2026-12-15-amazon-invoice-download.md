@@ -18,7 +18,7 @@
 - Dateiname: `YYYYMMDD Produkt.pdf` (Rechnungsdatum HTML → sonst Bestelldatum; Produkt = erster Artikel der Rechnung, max. 60 Zeichen)
 - Identifier: Amazon-Dokument-ID bevorzugt, sonst `orderCode` + normalisierte URL (ohne volatile Query)
 - Kontonotizen: `invoiceAccounts` = `all`|`personal`|`business` (Default `all`); `invoiceFiltersMonths` ≥ 0 (Default `0`)
-- Kein PDF-Download in `RefreshAccount`; kein PDF-Text-Parsing
+- Kein PDF-Download in `RefreshAccount`; PDF-Text nur für Dateiname/Split (`PDF():text()`), nicht für Echtheit
 - URL nur über `absoluteAmazonUrl` / Host von `baseurl`
 - Offline: `./test/run.sh <script.lua>`
 - Version nach Feature: `WebBanking.version = 2.13`
@@ -1006,7 +1006,7 @@ EOF
 | Spec-Anforderung | Task |
 | --- | --- |
 | Echte Rechnungen inkl. Marketplace, Label-Filter | 2 |
-| `%PDF`-Check, kein PDF-Text-Parsing | 4 |
+| `%PDF`-Check; PDF-Text nur Name/Split, nicht Echtheit | 4 |
 | Mehrere PDFs → Dateiname vom ersten Produkt (`purpose`) der Rechnung | 2+3 |
 | Spec-Einheit `normalizeInvoiceMeta` | 2 (`normalizeInvoiceDownloadUrl` + Identifier/Dateiname) |
 | Discovery beim Umsatzabruf, PDF nur Dokumentenabruf | 3+5 |

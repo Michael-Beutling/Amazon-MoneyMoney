@@ -149,7 +149,7 @@ assert(env.orderNeedsDetailsForAccount({ detailsDate = 1, subAccountKind = "pers
 
 local order = {}
 env.assignSubAccountMeta(order, "Example GmbH", "business")
-assert(order.accountNumber == "Example GmbH")
+assert(order.accountNumber == "AO.3BUSINESSID02", "MoneyMoney accountNumber, not switcher label")
 assert(order.subAccountKind == "business")
 
 env.rememberDiscoveredSubAccounts({

@@ -1,178 +1,227 @@
 # Amazon — MoneyMoney-Erweiterung
 
-Bestellungen von amazon.de als Umsätze in MoneyMoney.
+Bestellungen von amazon.de als Umsätze in MoneyMoney — und Rechnungs-PDFs
+über *Dokumente abrufen* (Privat und Amazon Business).
 
-Version: **2.13**
+Version: **2.15**
+
 Repository: https://github.com/rosch100/Amazon-MoneyMoney
+
 Gemeinsame Infos: https://github.com/rosch100/moneymoney-extensions
 
 Fork von [Michael Beutling](https://github.com/Michael-Beutling/Amazon-MoneyMoney).
 
 ## Installation
 
-Dateiname: **`amazon-bestellungen.lua`** (nicht `amazon-orders.lua` — der Name ist bereits
-durch die Erweiterung von Michael Beutling belegt; alle Extensions liegen im selben
-Download-Verzeichnis).
+Dateiname: **`amazon-bestellungen.lua`**. Der Name `amazon-orders.lua` ist durch
+die Erweiterung von Michael Beutling belegt; alle Erweiterungen liegen im selben
+Download-Verzeichnis.
 
-Aus diesem Repository (aktuell **unsigniert**, Version 2.13 — Signatur ausstehend):
+Aus diesem Repository (unsigniert, Version 2.15, Signatur ausstehend):
 [amazon-bestellungen.lua](https://raw.githubusercontent.com/rosch100/Amazon-MoneyMoney/master/amazon-bestellungen.lua)
 
-Website-Download unter diesem Namen: **2.04** signiert; dieses Repo ist **2.13** (Signatur ausstehend).
+Unter demselben Dateinamen bietet die Website weiterhin die signierte Version
+**2.04** an.
 
 Datei nach
 `~/Library/Containers/com.moneymoney-app.retail/Data/Library/Application Support/MoneyMoney/Extensions`
-kopieren, oder im Klon `./link_ext.sh` ausführen.
+kopieren oder im Klon `./link_ext.sh` ausführen.
 
-Unsignierte/Entwicklungs-Plugins: MoneyMoney-**Beta**, Signaturprüfung unter
+Für unsignierte Plugins: MoneyMoney-Beta verwenden und die Signaturprüfung unter
 *MoneyMoney → Einstellungen → Erweiterungen* ausschalten.
 
-### Bot-Prüfung vs. Passwort vs. OTP
+### Bot-Prüfung, Passwort und Bestätigungscode
 
-Amazon kann vor dem Login eine Bot-Prüfung (AWS WAF) zeigen. MoneyMoney zeigt dann
-möglichst den Dialog **„Amazon Bot-Prüfung“** (Captcha). Das ist **nicht** der
-Passwort-Dialog und **nicht** die OTP-/Bestätigungscode-Abfrage.
+Amazon kann vor dem Login eine Bot-Prüfung (AWS WAF / Captcha) verlangen.
+MoneyMoney zeigt dafür möglichst den Dialog „Amazon Bot-Prüfung“. Das ist weder
+der Passwort-Dialog noch die Abfrage eines Bestätigungscodes (OTP).
 
-Wenn die Captcha-Challenge fehlt oder scheitert (oder der Abruf nicht interaktiv
-ist): klare Bot-Prüfung-Meldung — nicht „Passwort falsch“. Dann: im Browser bei
-amazon.de anmelden → MoneyMoney-Helper → `COOKIE:…` ins Passwortfeld (unten).
-Ein Browser auf demselben Mac allein teilt die Session **nicht** mit MoneyMoney.
+Fehlt die Captcha-Anzeige, schlägt sie fehl oder läuft der Abruf ohne Dialog:
+Es erscheint eine Bot-Prüfung-Meldung, nicht „Passwort falsch“. Dann im Browser
+bei amazon.de anmelden, mit dem MoneyMoney-Helper Cookies kopieren und
+`COOKIE:…` als Passwort eintragen (siehe unten). Ein Browser auf demselben Mac
+teilt die Session nicht von allein mit MoneyMoney.
 
 ## Einrichten
 
 *Konto hinzufügen* → *Andere* → *Amazon Bestellungen*.
 
-Benutzername = Amazon-E-Mail. Passwort = Amazon-Passwort **oder** Cookie-Import
-`COOKIE:…` (siehe unten). Mehrere Amazon-Konten: jeweils einen eigenen Bankzugang
-mit eigener E-Mail anlegen.
+Benutzername: Amazon-E-Mail. Passwort: Amazon-Passwort oder Cookie-Import
+`COOKIE:…`. Mehrere Amazon-Konten: jeweils einen eigenen Bankzugang mit eigener
+E-Mail anlegen.
 
-Wenn Privat- und Firmenkonto vorhanden sind, erscheinen das Gesamtkonto
-**Amazon (Privat + Geschäftlich)** sowie beide Einzelkonten. Das Gesamtkonto
-enthält dieselben Bestellungen wie die beiden Einzelkonten zusammen. Wähle
-entweder das Gesamtkonto oder die Einzelkonten; wenn du nur Privat- oder nur
-Firmenbestellungen brauchst, wähle nur das betreffende Einzelkonto. So werden
-dieselben Bestellungen nicht in mehreren MoneyMoney-Konten geführt.
-Kontoart *Sonstige* belassen.
+Sind Privat- und Firmenkonto vorhanden, erscheinen das Gesamtkonto
+„Amazon (Privat + Geschäftlich)“ und beide Einzelkonten. Das Gesamtkonto enthält
+dieselben Bestellungen wie beide Einzelkonten zusammen. Entweder das Gesamtkonto
+oder die Einzelkonten wählen — sonst werden dieselben Bestellungen mehrfach
+geführt. Kontoart *Sonstige* belassen.
 
-Alte Zugänge (anderer Service-Name oder alte Kontonummern) löschen und neu
-anlegen — sie werden nicht mehr aktualisiert.
+Alte Zugänge mit anderem Service-Namen oder alten Kontonummern löschen und neu
+anlegen; sie werden nicht mehr aktualisiert.
 
-## Cookie-Import (bei Bot-Prüfung / Softblock)
+## Cookie-Import
 
-Wenn Username/Passwort an der AWS-WAF hängen bleibt: Session aus dem Browser
-übernehmen (gleicher Ablauf wie BoA/Fidelity im
-[Hub — Cookie-Import](https://github.com/rosch100/moneymoney-extensions#cookie-import-beta-extensions)).
+Wenn Benutzername und Passwort an der Bot-Prüfung scheitern, die Browser-Session
+übernehmen (wie im
+[Hub — Cookie-Import](https://github.com/rosch100/moneymoney-extensions#cookie-import-beta-extensions)):
 
-1. Im Browser bei [amazon.de](https://www.amazon.de) anmelden (WAF und 2FA lösen).
-2. Mit der [MoneyMoney-Helper-Erweiterung](https://github.com/rosch100/moneymoney-extensions/tree/main/browser-extension)
-   Cookies kopieren. Alternativ kann eine Browser-Erweiterung wie
-   [Cookie-Editor](https://cookie-editor.com/) den Cookie-Header exportieren;
-   daraus `COOKIE:session-id=…; at-acbde=…; …` bilden.
-3. In MoneyMoney als **Passwort** einfügen (E-Mail unverändert lassen).
-4. Zugang aktualisieren — Claim-Login entfällt; die Session kommt aus den Cookies.
+1. Im Browser bei [amazon.de](https://www.amazon.de) anmelden (Bot-Prüfung und
+   Zwei-Faktor-Anmeldung erledigen).
+2. Mit der
+   [MoneyMoney-Helper-Erweiterung](https://github.com/rosch100/moneymoney-extensions/tree/main/browser-extension)
+   die Cookies kopieren. Alternativ den Cookie-Header mit einem Editor wie
+   [Cookie-Editor](https://cookie-editor.com/) exportieren und daraus
+   `COOKIE:session-id=…; at-acbde=…; …` bilden.
+3. In MoneyMoney als Passwort einfügen; E-Mail unverändert lassen.
+4. Zugang aktualisieren. Der Passwort-Login entfällt; die Session kommt aus den
+   Cookies.
 
-Pflicht: `session-id` und ein Auth-Cookie (`at-acbde` / `at-main` bzw.
-`sess-at-acbde` / `sess-at-main`). Abgelaufene Cookies → Meldung zum Neu-Export.
-**Nie** Cookie-Strings in Issues posten.
-
-### Lokal nachvollziehen (Kaltstart wie Nolif/#7)
-
-1. Plugin 2.12 in den Extensions-Ordner (`./link_ext.sh` oder Kopie), MoneyMoney-Beta,
-   Signaturprüfung aus.
-2. Amazon-Zugang **neu anlegen** (oder bestehenden löschen), damit keine Alt-Cookies
-   in `LocalStorage` helfen — so wie Nolifs Kaltstart.
-3. Zuerst mit echtem Passwort abrufen → Captcha „Amazon Bot-Prüfung“ oder Softblock-
-   Meldung (wenn Amazon WAF zeigt).
-4. Wenn nötig: Browser-Login → Helper → `COOKIE:…` als Passwort → Abruf sollte
-   Konten/Bestellungen ohne Claim laden.
-5. Offline: `./test/run.sh test/test_cookie_import.lua` und
-   `./test/run.sh test/test_aws_waf_captcha_challenge.lua`
+Erforderlich: `session-id` und ein Auth-Cookie (`at-acbde` / `at-main` bzw.
+`sess-at-acbde` / `sess-at-main`). Bei abgelaufenen Cookies neu exportieren.
+Cookie-Strings niemals in Issues posten.
 
 ## Nutzung
 
 Den Zugang mehrfach aktualisieren, bis nichts Offenes mehr gemeldet wird. Der
 erste vollständige Import kann mehrere Aktualisierungen brauchen.
 
-Die Konto-Notiz `scanFiltersMonths` begrenzt auch diesen Erstimport. Zum Beispiel
-setzt `6` das Altersfenster auf sechs Monate; `0` lässt alle Zeiträume zu. Bei
-Geschäftskonten gilt die Grenze für Business Analytics und ergänzende
-Jahresfilter. Amazon bietet in der Bestellliste nur ganze Kalenderjahre an;
-ein gewähltes Jahr kann deshalb auch ältere Bestellungen liefern. Deren Datum
-wird beim Abruf der Bestelldetails geprüft; Umsätze außerhalb des eingestellten
-Fensters werden nicht ausgegeben. Solche Bestellungen können beim Erstimport
-vorübergehend noch offene Bestelldetails verursachen.
+Die Kontonotiz `scanFiltersMonths` begrenzt auch den Erstimport. Beispiel: `6`
+für die letzten sechs Monate, `0` für alle Zeiträume. Bei Geschäftskonten gilt
+die Grenze für Business Analytics und ergänzende Jahresfilter. Amazon bietet in
+der Bestellliste nur ganze Kalenderjahre an; ein gewähltes Jahr kann deshalb
+auch ältere Bestellungen enthalten. Deren Datum wird in den Bestelldetails
+geprüft; Umsätze außerhalb des Fensters werden nicht ausgegeben.
 
-Bestellungen außerhalb des Fensters werden vollständig übersprungen, auch wenn
-später neue Erstattungen hinzukommen. Bereits ausgegebene Bestellungen werden
-nach einer Verkleinerung des Zeitraums ebenfalls nicht mehr aktualisiert.
+Bestellungen außerhalb des Fensters werden übersprungen, auch wenn später
+Erstattungen hinzukommen. Verkleinert man das Fenster später, werden bereits
+ausgegebene Bestellungen außerhalb des neuen Fensters nicht mehr aktualisiert.
 
-Die Bestellnummer steht unter **Referenz**, nicht in der Titelzeile. Käufe,
-Erstattungen und Rückgaben erscheinen als Umsätze. Wenn eine negative
-Gutschein- oder Aktionsrabatt-Gutschrift einer positiven Versandposition
-derselben Bestellung betragsgleich netto oder brutto (bei 19 % oder 7 % MwSt.)
-entspricht, werden beide als von Amazon (Prime) übernommene Versandkosten
-unterdrückt. Das gilt auch bei Rücksendungen. Nicht passende Warenkorb-Gutscheine
-bleiben in Bestellungen ohne Rückgabe erhalten; in Bestellungen mit Rückgabe
-werden nicht gepaarte Gutscheine und Rabatte nicht gebucht.
+Die Bestellnummer steht unter Referenz, nicht in der Titelzeile. Käufe,
+Erstattungen und Rückgaben erscheinen als Umsätze.
+
+Versandkosten, die Amazon (zum Beispiel über Prime) übernimmt, werden
+unterdrückt, wenn eine negative Gutschein- oder Aktionsgutschrift einer
+positiven Versandposition derselben Bestellung betragsgleich entspricht (netto
+oder brutto bei 19 % bzw. 7 % MwSt.). Das gilt auch bei Rücksendungen. Andere
+Warenkorb-Gutscheine bleiben ohne Rückgabe erhalten; in Bestellungen mit
+Rückgabe werden nicht passend gepaarte Gutscheine und Rabatte nicht gebucht.
 
 ### Rechnungen (Dokumente)
 
-Beim Umsatzabruf sammelt die Erweiterung Rechnungs-Links aus der Bestellliste
-(Popover „Rechnung“, Privat und Business). Echte PDFs liegen unter
-`/documents/download/…/invoice.pdf`; Druckübersichten und „Rechnung anfordern“
-werden verworfen. Abruf in MoneyMoney über **Dokumente abrufen**
-(`FetchStatements`). Dateiname: `YYYYMMDD Produkt.pdf` (Rechnungsdatum aus HTML,
-sonst Bestelldatum). Steuerung: `invoiceAccounts`, `invoiceFiltersMonths`
-(z. B. `2` für die letzten zwei Monate).
+Neben den Umsätzen kann die Erweiterung echte Rechnungs-PDFs von Amazon laden.
+In MoneyMoney: Konto → **Dokumente abrufen** (`FetchStatements`). Beim ersten
+Lauf werden alle noch unbekannten Rechnungen im Fenster `invoiceFiltersMonths`
+geholt; später nur neue.
+
+#### So abrufen
+
+1. Zugang mindestens einmal **aktualisieren**, damit Bestellungen im Cache sind
+   (wichtig für Privat-Rechnungen und Produktnamen).
+2. Das gewünschte Konto wählen (Gesamt-, Privat- oder Geschäftskonto).
+3. **Dokumente abrufen** starten.
+
+Steuerung in den Kontonotizen:
+
+| Feld | Standard | Wirkung |
+|------|----------|---------|
+| `invoiceAccounts` | `all` | `all`, `personal` oder `business` |
+| `invoiceFiltersMonths` | `0` | Altersfenster in Monaten; `0` = kein Extra-Limit |
+
+`invoiceFiltersMonths` ist unabhängig von `scanFiltersMonths` (Umsatzimport).
+
+#### Quellen
+
+| Kontoart | Quelle |
+|----------|--------|
+| Privat | Beim Dokumentenabruf: Bestell-Popover → `/documents/download/…/invoice.pdf` (nicht im Umsatzabruf) |
+| Geschäftlich | Rechnungsportal `/b2b/invoices` (Liste per API, PDF per Download-Link) |
+
+Geschäftlich werden derzeit nur Rechnungen mit Status **„Beim Kauf bezahlt“**
+abgerufen (Portal-Standardfilter). Kauf auf Rechnung und andere Status fehlen
+noch. Privat und digital: Bestellungen, deren Detailseite Amazon nicht laden
+kann, werden übersprungen (sonst bricht MoneyMoney mit *Bad Request* /
+*Forbidden* ab).
+
+#### Dateiname und Inhalt
+
+- Nur echte Rechnungen. Druckübersichten und „Rechnung anfordern“ entfallen.
+- Dateiname: `YYYYMMDD Produkt.pdf` (Rechnungsdatum, sonst Bestelldatum).
+- Produktname aus dem PDF-Text (kein OCR), damit Teilbestellungen mit mehreren
+  Rechnungen unterscheidbar bleiben.
+- Enthält eine PDF-Datei mehrere Rechnungsnummern (häufig Geschäftskonto), wird
+  sie anhand der Rechnungsnummer geteilt.
+
+Nach dem Umsatzabruf bleibt die Amazon-Session über Cookies erhalten (kein
+Remote-Logout), damit der Dokumentenabruf noch funktioniert.
+
+#### Hinweise
+
+- Gesamtkonto: Rechnungen von Privat und Geschäftlich, sofern
+  `invoiceAccounts` das zulässt.
+- Bekannte Dokumente speichert MoneyMoney über die Rechnungs-Kennung; ein
+  erneuter Abruf lädt sie nicht noch einmal.
+- Schlägt der Portalabruf fehl (zum Beispiel falsche Session), meldet das
+  Protokollfenster den Grund; bei `debug=true` mehr Details (danach wieder
+  entfernen).
 
 ### Buchungsarten
 
-Die Kontonotiz `ledgerMode` legt fest, wie Käufe und Erstattungen gebucht werden.
-Standard ist `normal`.
-Setze `ledgerMode` unter **Konto → Einstellungen → Notizen** auf einen der Werte
-in der Tabelle.
+Die Kontonotiz `ledgerMode` steuert, wie Käufe und Erstattungen gebucht werden.
+Eintrag unter **Konto → Einstellungen → Notizen**. Standard: `normal`.
 
 | Wert | Wirkung |
 |------|---------|
-| `normal` | Käufe sind Ausgaben, Erstattungen Einnahmen. |
-| `inverse` | Umgekehrte Vorzeichen: Käufe sind Einnahmen, Erstattungen Ausgaben. |
-| `mix` | Gleicht jede Bestellung für jeden Buchungstag mit einer Gegenbuchung aus. |
-| `monthly` | Gleicht die Umsätze jedes Monats mit einer Sammelbuchung aus. |
-| `yearly` | Gleicht die Umsätze jedes Jahres mit einer Sammelbuchung aus. |
+| `normal` | Käufe als Ausgaben, Erstattungen als Einnahmen. Keine Ausgleichsbuchungen. |
+| `inverse` | Umgekehrt: Käufe als Einnahmen, Erstattungen als Ausgaben. |
+| `mix` | Je Bestellung und Buchungstag eine Gegenbuchung. |
+| `monthly` | Je Monat eine Sammelbuchung als Ausgleich. |
+| `yearly` | Je Jahr eine Sammelbuchung als Ausgleich. |
 
-Ein Wechsel von `ledgerMode` ändert vorhandene Umsätze nicht. Ohne Änderung an
-`resetCache` gilt die neue Buchungsart daher nur für neu importierte Umsätze.
-Vor einem Wechsel zwischen `normal` und `inverse` müssen die betroffenen
-Umsätze in MoneyMoney gelöscht werden, damit alte Buchungen mit umgekehrtem
-Vorzeichen nicht zusätzlich bestehen bleiben. Setze danach `resetCache` auf
-einen neuen Wert und aktualisiere das Konto mehrfach, bis der Hinweis zum
-Erstimport verschwindet. So werden die Bestellungen mit der neuen Buchungsart
-erneut eingelesen. Der Cache-Neuaufbau allein löscht keine vorhandenen Umsätze.
+Beim Dialog „Konten einrichten“ werden noch keine Umsätze geladen. Gebucht wird
+erst beim folgenden Abruf. Steht `ledgerMode` dann schon auf `mix`, `monthly`
+oder `yearly`, entstehen die Ausgleichsbuchungen mit.
 
-Bei `monthly` und `yearly` gleicht jede Sammelbuchung die in diesem Abruf
-ausgegebenen Umsätze des jeweiligen Zeitraums aus. Buchungen mit gleichem
-Buchungstag, Betrag, Namen und Verwendungszweck werden dabei nur einmal gezählt.
-Der Verwendungszweck enthält Monat oder Jahr und den Abrufzeitpunkt. Spätere
-Abrufe mit weiteren Umsätzen können zusätzliche Sammelbuchungen für denselben
-Zeitraum erzeugen; die vorherige wird nicht verändert oder ersetzt.
-Bei einem Saldo von null entsteht keine Sammelbuchung. Ihr Buchungstag liegt
-am Periodenende, jedoch nicht in der Zukunft.
+#### Modus wechseln
 
-Beim Wechsel zwischen `monthly` und `yearly` bleiben alte Sammelbuchungen
-bestehen. Lösche die bisherigen Monats- oder Jahresausgleiche, wenn du nur die
-neue Buchungsart behalten möchtest. Lösche beim Wechsel von `monthly` oder
-`yearly` zu `normal` ebenfalls die nicht mehr gewünschten Sammelbuchungen.
-Das gilt auch für die Quellumsätze: `resetCache` allein löscht sie nicht aus
-MoneyMoney. Lösche vor dem Neuimport die betroffenen Käufe und Sammelbuchungen,
-wenn sie nicht neben den neu importierten Zeilen bestehen bleiben sollen.
-`resyncDeletedTransactions` stellt gelöschte Monats- und Jahresausgleiche nicht
-wieder her; fehlende Ausgleiche können den Saldo unausgeglichen lassen.
+Von `normal` nach `mix`, `monthly` oder `yearly`: Der nächste Abruf erzeugt die
+fehlenden Ausgleichsbuchungen. Vorhandene Umsätze und Kategorien bleiben.
+Löschen oder `resetCache` sind nicht nötig. Sehr alte Importe ohne lokal
+gespeicherte Umsatzdaten können nicht nachgezogen werden; betroffene
+Bestellungen dann neu importieren.
 
-Ein Neuimport mit `resetCache` ist keine verlässliche Methode, gelöschte
-Sammelbuchungen wiederherzustellen: Ähnliche Quellumsätze können dabei
-zusammengefasst werden. Außerdem kann der Neuimport für denselben Zeitraum
-eine neue Sammelbuchung mit anderer `transactionId` erzeugen, während die alte
-Buchung in MoneyMoney bestehen bleibt. Lösche betroffene alte Sammelbuchungen
-vor dem Neuimport.
+Von `mix`, `monthly` oder `yearly` zurück nach `normal`: Ab dann keine neuen
+Ausgleichsbuchungen. Neue Käufe und Erstattungen werden wieder wie bei `normal`
+gebucht. Alte Ausgleichsbuchungen in MoneyMoney bleiben stehen; bei Bedarf
+manuell löschen.
+
+Zwischen `monthly` und `yearly`: Alte Sammelbuchungen bleiben stehen.
+Unerwünschte Sammelbuchungen in MoneyMoney löschen. Danach legt der Abruf die
+Sammelbuchungen der neuen Periode an.
+
+Zwischen `normal` und `inverse`: Betroffene Umsätze in MoneyMoney löschen,
+danach `resetCache` auf einen neuen Wert setzen und das Konto mehrfach
+aktualisieren, bis der Hinweis zum Erstimport verschwindet. Sonst bleiben alte
+Zeilen mit dem anderen Vorzeichen stehen. `resetCache` allein löscht keine
+Umsätze in MoneyMoney.
+
+#### Hinweise zu `monthly` und `yearly`
+
+Identische Zeilen (gleicher Buchungstag, Betrag, Name, Verwendungszweck) zählen
+nur einmal. Bei Saldo null entsteht keine Sammelbuchung. Buchungstag ist das
+Periodenende, höchstens heute.
+
+Kommt später im gleichen Monat oder Jahr ein neuer Umsatz hinzu, kann eine
+weitere Sammelbuchung nur für diesen Teil entstehen. Der Saldo bleibt
+ausgeglichen.
+
+`resyncDeletedTransactions` stellt gelöschte Sammelbuchungen nicht wieder her.
+Ein normaler Abruf mit `monthly` oder `yearly` kann fehlende Sammelbuchungen
+aus den gespeicherten Bestellumsätzen erneut erzeugen.
+
+`resetCache` ist zum Wiederherstellen gelöschter Sammelbuchungen ungeeignet:
+Ähnliche Umsätze können zusammengefasst werden, und neben einer alten
+Sammelbuchung kann eine neue mit anderer Kennung entstehen. Alte Sammelbuchungen
+vor dem Neuimport löschen.
 
 ## Umlaute und gelöschte Umsätze
 
@@ -180,69 +229,62 @@ Eine normale Aktualisierung ändert bereits gebuchte Zeilen nicht. Titel aus
 Bestellungen bis etwa 2015, die als `WÃ¤rme` oder `weiÃŸ` dastehen, werden erst
 beim erneuten Aufbau der Umsatzzeile korrigiert.
 
-Dafür in den Kontonotizen `resetCache` auf einen **neuen** Wert setzen und das
-Konto mehrfach aktualisieren, bis der Hinweis zum Erstimport verschwindet.
-Damit wird die ganze Bestellhistorie neu gelesen, nicht nur der Zeitraum seit
-dem letzten Abruf. Bereits vorhandene Umsätze bleiben; gelöschte
-Bestellumsätze können wiederkommen. Sammelbuchungen für `monthly` und `yearly`
-bilden eine Ausnahme: Ihre Wiederherstellung ist nicht verlässlich und kann
-neue Buchungen neben alten erzeugen. Beachte dazu die Hinweise unter
-[Buchungsarten](#buchungsarten). Lösche vor dem Neuimport auch die betroffenen
-alten Sammelbuchungen.
+Dazu `resetCache` in den Kontonotizen auf einen neuen Wert setzen und das Konto
+mehrfach aktualisieren, bis der Hinweis zum Erstimport verschwindet. Die ganze
+Bestellhistorie wird neu gelesen; vorhandene Umsätze bleiben, gelöschte können
+wiederkommen. Zu Sammelbuchungen siehe [Buchungsarten](#buchungsarten).
 
-`resyncDeletedTransactions` reicht dafür nicht. Dabei werden die schon
-gespeicherten Texte erneut geschickt.
+`resyncDeletedTransactions` korrigiert solche Titel nicht: Es sendet nur die
+bereits gespeicherten Texte erneut.
 
 ## Konto-Notizen
 
-Schlüssel/Wert unter **Konto → Einstellungen → Notizen**. Die ersten sieben
-Felder bietet MoneyMoney beim Anlegen an; die erweiterten werden nur gelesen,
-wenn sie manuell eingetragen sind. Leere Werte behalten den Standard.
-Nur `blackListOrders` ist als Alias von `blacklistOrders` erlaubt.
+Schlüssel und Wert unter **Konto → Einstellungen → Notizen**. Die ersten sieben
+Felder bietet MoneyMoney beim Anlegen an; weitere nur, wenn sie manuell
+eingetragen sind. Leere Werte behalten den Standard. Einzig erlaubter Alias:
+`blackListOrders` für `blacklistOrders`.
 
 | Feld | Standard | Wirkung |
 |------|----------|---------|
-| `resetCache` | leer | Import-Cache löschen und die Historie neu aufbauen. Wirkt nur bei einem neuen, nichtleeren Wert. Löscht keine schon importierten Umsätze. |
+| `resetCache` | leer | Import-Cache löschen und Historie neu aufbauen. Nur bei neuem, nichtleerem Wert. Löscht keine Umsätze in MoneyMoney. |
 | `blacklistOrders` | leer | Bestellnummern (kommagetrennt), die nicht als Umsätze ausgegeben werden. |
 | `rescanOrder` | leer | Eine bekannte Bestellnummer, deren Details bei jedem Abruf neu geladen werden. Danach leeren. |
-| `keepStorno` | `false` | Nur `true`: Buchung und Gegenbuchung bei voller Erstattung/Storno behalten. |
+| `keepStorno` | `false` | Nur `true`: Buchung und Gegenbuchung bei voller Erstattung oder Storno behalten. |
 | `nameMaxLength` | `0` | Maximale Titellänge in Zeichen. `0` = unbegrenzt. |
-| `resyncDeletedTransactions` | leer | Gespeicherte Umsätze dieses Kontos erneut anbieten. Neuer, nichtleerer Wert je Wiederholung. |
-| `ledgerMode` | `normal` | Buchungsart festlegen. Siehe [Buchungsarten](#buchungsarten). |
+| `resyncDeletedTransactions` | leer | Gespeicherte Umsätze dieses Kontos erneut anbieten. Je Wiederholung neuer, nichtleerer Wert. |
+| `ledgerMode` | `normal` | Buchungsart. Siehe [Buchungsarten](#buchungsarten). |
 | `limitOrders` | `250` | Obergrenze neuer Bestellungen und Detailseiten pro Abruf. |
-| `scanFiltersMonths` | `0` | Altersfenster der Listenfilter in Monaten. Jahresfilter können zusätzliche ältere Bestellungen umfassen. `0` = alle angebotenen Zeiträume. |
-| `invoiceAccounts` | `all` | Welche Kontoarten Rechnungs-PDFs entdecken/abrufen: `all`, `personal` oder `business`. |
-| `invoiceFiltersMonths` | `0` | Altersfenster für Rechnungs-Discovery und Dokumentenabruf in Monaten (`0` = kein Extra-Limit). Unabhängig von `scanFiltersMonths`. |
-| `cookieLanguage` | leer | Sprache der Amazon-Seiten, z. B. `de-DE` oder `en-GB`. Leer = Deutsch (`de-DE`). Wird als Cookie `lc-acbde` mit Unterstrich gesetzt (`de_DE`). |
+| `scanFiltersMonths` | `0` | Altersfenster der Listenfilter in Monaten. Jahresfilter können ältere Bestellungen enthalten. `0` = alle Zeiträume. |
+| `invoiceAccounts` | `all` | Rechnungs-PDFs: `all`, `personal` oder `business`. |
+| `invoiceFiltersMonths` | `0` | Altersfenster für Rechnungen in Monaten (`0` = kein Extra-Limit). Unabhängig von `scanFiltersMonths`. |
+| `cookieLanguage` | leer | Sprache der Amazon-Seiten, z. B. `de-DE` oder `en-GB`. Leer = `de-DE`. Cookie `lc-acbde` mit Unterstrich (`de_DE`). |
 | `orderDetailsUrl` | `/your-orders/order-details?orderID=` | Pfadpräfix der Bestelldetails; Bestellnummer wird angehängt. |
-| `debug` | `false` | `true` schaltet die Detail-Protokollierung ein. Die Zeilen stehen im MoneyMoney-Protokollfenster (Fenster → Protokollfenster). Sie können Bestellnummern, Links, Notiz-Werte und Texte aus Login-Seiten enthalten. Nur zur Fehlersuche verwenden und danach wieder entfernen. Ohne `debug` erscheinen nur Ergebnisse, Warnungen und Fehler. |
+| `debug` | `false` | `true` schreibt Details ins Protokollfenster (Fenster → Protokollfenster). Kann Bestellnummern, Links und Notizwerte enthalten. Nur zur Fehlersuche, danach entfernen. |
 
-`transactionId` ordnet bereits bekannte Umsätze zu, verhindert aber nicht
-MoneyMoneys Ähnlichkeits-Deduplizierung nach Buchungstag, Betrag, Name und
-Verwendungszweck. Wurden Zeilen zusammengefasst, müssen die betroffenen Umsätze
-gelöscht werden. Der Neuimport kann sie nicht zuverlässig einzeln
-wiederherstellen. Setze dafür `resetCache` in den Kontonotizen auf einen neuen
-Wert und aktualisiere das Konto mehrfach, bis der Hinweis zum Erstimport
-verschwindet. Bei `monthly` und `yearly` lösche vorher auch die betroffenen
-alten Sammelbuchungen. Der Cache-Neuaufbau löscht keine bereits importierten
-Umsätze; neu erzeugte Sammelbuchungen können deshalb neben den alten stehen.
+Bereits bekannte Umsätze ordnet MoneyMoney über `transactionId` zu. Zusätzlich
+fasst MoneyMoney ähnliche Zeilen nach Buchungstag, Betrag, Name und
+Verwendungszweck zusammen. Wurden Zeilen so zusammengefasst, die betroffenen
+Umsätze löschen und mit neuem `resetCache`-Wert neu einlesen. Bei `monthly` und
+`yearly` vorher auch alte Sammelbuchungen löschen, sonst können neue neben den
+alten stehen.
 
-## Fehler & Ideen
+## Fehler melden
 
-Issues bitte über GitHub melden:
+Issues über GitHub:
 [Neues Issue](https://github.com/rosch100/Amazon-MoneyMoney/issues/new/choose).
-Keine MoneyMoney-Logdateien anhängen — Details stehen im Bug-Formular.
+Keine MoneyMoney-Logdateien anhängen; Details gehören ins Bug-Formular.
 
-So entsteht ein brauchbarer Fehlerbericht:
-
-1. Unter **Konto → Einstellungen → Notizen** `debug` auf `true` setzen.
-2. Den Abruf wiederholen, bis der Fehler erscheint.
-3. Im Protokollfenster die Zeilen rund um den Fehler kopieren und redigieren: Bestellnummern, Namen, Adressen, Links und Notiz-Werte entfernen. Cookies gehören ohnehin nicht hinein.
-4. Die Zeilen im Bug-Formular einfügen und `debug` danach wieder entfernen.
+1. In den Kontonotizen `debug` auf `true` setzen.
+2. Abruf wiederholen, bis der Fehler erscheint.
+3. Im Protokollfenster die relevanten Zeilen kopieren und redigieren:
+   Bestellnummern, Namen, Adressen, Links und Notizwerte entfernen. Keine
+   Cookies.
+4. Zeilen ins Bug-Formular einfügen und `debug` wieder entfernen.
 
 ## Haftung
 
-Keine. Wenn das Skript täglich zehn Tonnen Hundefutter bestellt, ist das dein Problem.
+Keine. Wenn das Skript täglich zehn Tonnen Hundefutter bestellt, ist das dein
+Problem.
 
 ## Lizenz
 

@@ -16,10 +16,11 @@ Die Amazon-MoneyMoney-Erweiterung soll echte Rechnungs-PDFs (inkl. Marketplace-V
 | Thema | Wahl |
 |---|---|
 | Dokumentarten | Alles unter Rechnungsunterlagen/Invoice inkl. Marketplace, sofern echte Rechnung |
-| Filter „echt“ | Strikt nach Amazon-Bezeichnung (Rechnung / Invoice / Tax Invoice); Antwort muss `%PDF` sein; kein PDF-Text-Parsing |
-| Mehrere PDFs | Je PDF ein Dateiname aus dem ersten Produkt dieser Rechnung |
+| Filter „echt“ | Strikt nach Amazon-Bezeichnung (Rechnung / Invoice / Tax Invoice); Antwort muss `%PDF` sein; Echtheit nicht per PDF-Text |
+| Mehrere PDFs | Je PDF ein Dateiname aus dem ersten Produkt dieser Rechnung (nach Download per `PDF():text()`) |
 | Abrufweg | Metadaten beim Umsatzabruf sammeln; PDFs nur über Dokumentenabruf |
-| Datum im Namen | Primär HTML/Link-Metadaten; sonst Bestelldatum |
+| Datum im Namen | Primär HTML/Link-Metadaten; sonst Bestelldatum; nach Download ggf. Rechnungsdatum aus PDF-Text |
+| Sammel-PDF | Mehrere Rechnungsnummern in einer Datei (Business) → Seiten splitten, je `documentId` zuordnen |
 | Konten | Privat und Business, soweit die Oberfläche Rechnungs-PDFs anbietet |
 | Einstellungen | Kontonotizen `invoiceAccounts`, `invoiceFiltersMonths` |
 
@@ -29,8 +30,9 @@ Neue Invoice-Schicht in derselben Lua-Datei (MoneyMoney verlangt eine Datei):
 
 1. **Discovery** in der bestehenden Detail-Pipeline (Privat-HTML + Business-Details): nur Links/Einträge mit klarer Rechnung-/Invoice-/Tax-Invoice-Bezeichnung; Metadaten → `LocalStorage.invoiceDocuments` (pro Login-Schlüssel, analog anderer Login-State-Keys).
 2. **Abruf** über `GetAvailableStatements` / `GetStatement` / `FetchStatements`: unbekannte IDs laden; Antwort nur bei `%PDF` (bzw. MIME PDF) akzeptieren.
-3. **Dateiname:** `YYYYMMDD` = Rechnungsdatum aus HTML, sonst Bestelldatum; `Produkt` = erster Artikel dieser Rechnung/PDF, dateisicher gekürzt; Endung `.pdf`.
+3. **Dateiname:** `YYYYMMDD` = Rechnungsdatum aus HTML, sonst Bestelldatum; nach erfolgreichem Download ggf. Rechnungsdatum und Produkt aus `PDF():text()` (kein OCR). `Produkt` = erster Artikel dieser Rechnung/PDF, dateisicher gekürzt; Endung `.pdf`.
 4. **Identifier:** bevorzugt stabile Amazon-Dokument-/Download-ID; fehlt sie, `orderCode` + normalisierte Download-URL (Pfad ohne volatile Query-Parameter). Damit verhindert `knownIdentifiers` Doppel-Downloads.
+5. **Sammel-PDF:** Enthält der Download mehrere `Rechnungsnummer`n, Seiten anhand „Seite X von Y“ der jeweiligen Nummer zuordnen und per `/Kids`-Rewrite trennen.
 
 Kein PDF-Download im Kontenrundruf. Keine stillen Fallbacks auf Lieferscheine oder Versandbelege.
 
@@ -52,7 +54,7 @@ Ablauf:
 3. Pro neuem Eintrag: `GetStatement` → PDF oder expliziter Fehler/Skip.
 4. MoneyMoney speichert mit `filename = "YYYYMMDD Produkt.pdf"`.
 
-Produktname: aus der Positionsliste (erster Artikel der jeweiligen Rechnung); für Dateisystem unsichere Zeichen durch Leerzeichen oder Bindestrich ersetzen; auf höchstens 60 Zeichen kürzen; leerer Name → `Bestellung-<orderCode>`.
+Produktname: Discovery zunächst aus der Positionsliste; beim Abruf aus dem PDF-Text (erste Beschreibung vor `ASIN:`, ggf. nur der Abschnitt der `documentId`). Dateisystem-unsichere Zeichen ersetzen; max. 60 Zeichen; leer → `Bestellung-<orderCode>`.
 
 ## Einstellungen (Kontonotizen)
 
@@ -96,7 +98,8 @@ Offline-Harness erweitern (analog BoA/Presidential):
 
 ## Abgrenzung
 
-- Kein PDF-Text-Parsing für Datum oder „Echtheit“.
+- Kein PDF-Text für Echtheit (Label + `%PDF` bleiben maßgeblich); PDF-Text nur für Dateiname und Sammel-PDF-Split.
+- Kein OCR.
 - Kein Download im Kontenrundruf.
 - Keine Änderungen an der Browser-Helper-Extension.
 - Kein Sammel-ZIP-Sonderweg außer dem, was MoneyMoney aus `pdf` bereits unterstützt.

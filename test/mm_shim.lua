@@ -200,6 +200,25 @@ function M.loadPlugin(path, localStorage, hostOverrides)
     sleep = function() end,
   }
 
+  local function defaultPDF(pdfBytes)
+    return {
+      text = function()
+        if type(pdfBytes) ~= "string" or pdfBytes:sub(1, 5) ~= "%PDF-" then
+          return ""
+        end
+        local tmp = os.tmpname() .. ".pdf"
+        local f = assert(io.open(tmp, "wb"))
+        f:write(pdfBytes)
+        f:close()
+        local h = io.popen('pdftotext -layout "' .. tmp .. '" - 2>/dev/null')
+        local text = h and h:read("*a") or ""
+        if h then h:close() end
+        os.remove(tmp)
+        return text or ""
+      end,
+    }
+  end
+
   local JSONmeta = {}
   JSONmeta.__index = JSONmeta
   function JSONmeta:dictionary() return self._d or {} end
@@ -234,6 +253,7 @@ function M.loadPlugin(path, localStorage, hostOverrides)
     HTML = M.HTML,
     MM = MM,
     JSON = JSON,
+    PDF = hostOverrides.PDF or defaultPDF,
     LocalStorage = localStorage,    -- optional storage enables load-time migration tests
     Connection = function() error("Connection() not available offline") end,
     WebBanking = function() end,
