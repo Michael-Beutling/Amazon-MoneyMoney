@@ -74,6 +74,7 @@ local AMAZON_LOGIN_STATE_KEYS = {
   'harvestPriorityKind',
   'patcher',
   'resetCache',
+  'invoiceDocuments',
 }
 
 function normalizeAmazonLoginKey(username)
@@ -215,6 +216,8 @@ local config={
   nameMaxLength=0,
   resyncDeletedTransactions='',
   ledgerMode='normal',
+  invoiceAccounts='all',
+  invoiceFiltersMonths=0,
 }
 
 -- Buffer functions are defined before the first call: logDebug runs while the
@@ -402,12 +405,14 @@ local accountOptionKeys={
   'nameMaxLength',
   'resyncDeletedTransactions',
   'ledgerMode',
+  'invoiceAccounts',
 }
 
 -- Supported in notes but not pre-filled in ListAccounts.
 local accountPowerUserKeys={
   'limitOrders',
   'scanFiltersMonths',
+  'invoiceFiltersMonths',
   'cookieLanguage',
   'orderDetailsUrl',
   'debug',
@@ -1221,7 +1226,7 @@ end
 local baseurl='https://www'..const.domain
 
 -- NOTE: version must be a Lua number (no letters).
-WebBanking{version  = 2.12,
+WebBanking{version  = 2.13,
   url         = baseurl,
   services    = const.services,
   description = const.description}
@@ -3671,6 +3676,9 @@ function getOrderDetails(order)
   if html ~= nil then
     order.encodingRepairDone=true
   end
+  if parsed == true and html ~= nil then
+    discoverInvoicesFromOrderDetails(order, html)
+  end
   debugBuffer.context=''
   return parsed
 end
@@ -3955,6 +3963,8 @@ function mergeOrdersFromPage(htmlNode, orderCache, subAccountLabel, kind)
       newCount=newCount+1
     end
   end
+  -- Invoice popovers live on the order list (personal href / business data-a-popover).
+  discoverInvoicesFromOrderListHtml(htmlNode, kind, nil)
   return foundOrders, foundNewOrders, newCount
 end
 
@@ -9773,24 +9783,657 @@ function assignAccountTransactionIds(transactions,accountNumber,now,isKnownTrans
   end
 end
 
+
+-- Invoice PDF discovery/download (MoneyMoney FetchStatements). Live UI 2026-12:
+-- order list → invoice/popover AJAX → /documents/download/{uuid}/invoice.pdf
+
+local invoiceAccountModes={
+  all=true,
+  personal=true,
+  business=true,
+}
+
+function normalizeInvoiceAccounts(value)
+  local key=tostring(value or ''):lower():gsub("^%s+",""):gsub("%s+$","")
+  if key == '' then
+    return 'all'
+  end
+  if invoiceAccountModes[key] then
+    return key
+  end
+  print("unknown invoiceAccounts '"..tostring(value)
+    .."' (allowed: all, personal, business); using all")
+  return 'all'
+end
+
+function invoiceAccountKindAllowed(kind)
+  local mode=normalizeInvoiceAccounts(config.invoiceAccounts)
+  if mode == 'all' then
+    return kind == 'personal' or kind == 'business'
+  end
+  return mode == kind
+end
+
+function invoiceDateWithinFilterMonths(posixDate, now)
+  local months=tonumber(config.invoiceFiltersMonths) or 0
+  if months < 0 then
+    print("invoiceFiltersMonths < 0 ignored; using 0")
+    months=0
+  end
+  if months <= 0 then
+    return true
+  end
+  if type(posixDate) ~= 'number' or posixDate <= 0 or posixDate == invalidDate then
+    return false
+  end
+  now = now or os.time()
+  local cutoff=addCalendarMonths(now, -months)
+  if type(cutoff) ~= 'number' then
+    return false
+  end
+  local parts=os.date('*t', cutoff)
+  cutoff=os.time({
+    year=parts.year, month=parts.month, day=parts.day,
+    hour=0, min=0, sec=0,
+  })
+  return posixDate >= cutoff
+end
+
+function isRejectedInvoiceDocumentLabel(text)
+  if type(text) ~= 'string' then
+    return false
+  end
+  local t=text:lower()
+  local bad={
+    "lieferschein", "packing slip", "packingslip",
+    "versandbeleg", "shipping slip", "order summary",
+    "zusammenfassung", "zahlungsübersicht", "payment summary",
+    "druckbare bestell", "bestellübersicht", "bestelluebersicht",
+    "rechnung anfordern", "request invoice",
+  }
+  for _,marker in ipairs(bad) do
+    if t:find(marker, 1, true) then
+      return true
+    end
+  end
+  return false
+end
+
+function isInvoiceDocumentLabel(text)
+  if type(text) ~= 'string' or text == '' then
+    return false
+  end
+  if isRejectedInvoiceDocumentLabel(text) then
+    return false
+  end
+  local t=text:lower():gsub("%s+"," ")
+  if t:find("tax invoice", 1, true) then
+    return true
+  end
+  if t:find("rechnung", 1, true) or t:find("invoice", 1, true) then
+    return true
+  end
+  return false
+end
+
+function normalizeInvoiceDownloadUrl(url)
+  if type(url) ~= 'string' or url == '' then
+    return nil
+  end
+  if url:find("javascript:", 1, true) then
+    return nil
+  end
+  local ok, abs = pcall(absoluteAmazonUrl, url)
+  if not ok or type(abs) ~= 'string' then
+    return nil
+  end
+  local path, query = abs:match("^(https://[^?#]+)(%?.*)$")
+  if path == nil then
+    return abs
+  end
+  local keep = {}
+  for key, value in query:gmatch("([%w_%-]+)=([^&]*)") do
+    local lk = key:lower()
+    if lk == "orderid" or lk == "documentid" or lk == "documenttype"
+        or lk == "type" or lk == "relatedrequestid" then
+      table.insert(keep, key.."="..value)
+    end
+  end
+  if #keep == 0 then
+    return path
+  end
+  table.sort(keep)
+  return path.."?"..table.concat(keep, "&")
+end
+
+function sanitizeInvoiceProductName(name, orderCode)
+  local raw = name
+  if type(raw) ~= 'string' or raw:gsub("%s","") == '' then
+    raw = "Bestellung-"..tostring(orderCode or "ohne-nummer")
+  end
+  raw = raw:gsub("[\\/:*?\"<>|]+", "-")
+  raw = raw:gsub("%s+", " "):gsub("^ ", ""):gsub(" $", "")
+  if #raw > 60 then
+    raw = raw:sub(1, 60):gsub("%s+$", "")
+  end
+  if raw == '' then
+    raw = "Bestellung-"..tostring(orderCode or "ohne-nummer")
+  end
+  return raw
+end
+
+function parseInvoiceDateFromText(text)
+  if type(text) ~= 'string' or text == '' then
+    return nil
+  end
+  local date = getDate(text)
+  if date == nil or date == invalidDate then
+    return nil
+  end
+  return date
+end
+
+function buildInvoiceIdentifier(meta)
+  if type(meta) ~= 'table' then
+    error("buildInvoiceIdentifier: meta required")
+  end
+  if type(meta.documentId) == 'string' and meta.documentId ~= '' then
+    return meta.documentId
+  end
+  local orderCode = tostring(meta.orderCode or "")
+  local url = tostring(meta.url or "")
+  if orderCode == '' or url == '' then
+    error("buildInvoiceIdentifier: documentId or orderCode+url required")
+  end
+  return orderCode.."|"..url
+end
+
+function buildInvoiceFilename(meta)
+  local ts = meta.invoiceDate or meta.orderDate
+  if type(ts) ~= 'number' or ts == invalidDate then
+    error("buildInvoiceFilename: invoiceDate/orderDate required")
+  end
+  local ymd = os.date("%Y%m%d", ts)
+  local product = sanitizeInvoiceProductName(meta.productName, meta.orderCode)
+  return ymd.." "..product..".pdf"
+end
+
+function extractDocumentIdFromInvoiceUrl(url)
+  if type(url) ~= 'string' then
+    return nil
+  end
+  local id = url:match("/documents/download/([%w%-]+)/")
+  if id then
+    return id
+  end
+  return url:match("[?&]documentID=([^&]+)") or url:match("[?&]documentId=([^&]+)")
+end
+
+function extractInvoiceCandidates(html, orderCtx)
+  local out = {}
+  if html == nil or type(orderCtx) ~= 'table' then
+    return out
+  end
+  if not invoiceAccountKindAllowed(orderCtx.accountKind) then
+    return out
+  end
+  local orderDate = orderCtx.orderDate
+  local productName = orderCtx.productName
+  local seen = {}
+  html:xpath('.//a[@href]'):each(function(_, anchor)
+    local label = anchor:text() or ''
+    if not isInvoiceDocumentLabel(label) then
+      return
+    end
+    local href = anchor:attr('href')
+    local url = normalizeInvoiceDownloadUrl(href)
+    if url == nil then
+      return
+    end
+    if not url:find("/documents/download/", 1, true) then
+      return
+    end
+    local surrounding = anchor:xpath('./ancestor::*[1]'):text() or label
+    local invoiceDate = parseInvoiceDateFromText(surrounding)
+    if invoiceDate == nil then
+      invoiceDate = orderDate
+    end
+    if type(invoiceDate) ~= 'number' or invoiceDate == invalidDate then
+      return
+    end
+    if not invoiceDateWithinFilterMonths(invoiceDate, os.time()) then
+      return
+    end
+    local documentId = extractDocumentIdFromInvoiceUrl(url)
+    local meta = {
+      documentId = documentId,
+      url = url,
+      orderCode = orderCtx.orderCode,
+      accountKind = orderCtx.accountKind,
+      accountNumber = orderCtx.accountNumber,
+      invoiceDate = invoiceDate,
+      orderDate = orderDate,
+      productName = productName,
+      label = label,
+    }
+    meta.identifier = buildInvoiceIdentifier(meta)
+    if seen[meta.identifier] then
+      return
+    end
+    seen[meta.identifier] = true
+    table.insert(out, meta)
+  end)
+  return out
+end
+
+function rememberInvoiceDocuments(metas)
+  if type(LocalStorage) ~= 'table' then
+    return
+  end
+  if type(LocalStorage.invoiceDocuments) ~= 'table' then
+    LocalStorage.invoiceDocuments = {}
+  end
+  if type(metas) ~= 'table' then
+    return
+  end
+  for _, meta in ipairs(metas) do
+    if type(meta) == 'table' and type(meta.identifier) == 'string' then
+      LocalStorage.invoiceDocuments[meta.identifier] = {
+        identifier = meta.identifier,
+        url = meta.url,
+        orderCode = meta.orderCode,
+        accountKind = meta.accountKind,
+        accountNumber = meta.accountNumber,
+        invoiceDate = meta.invoiceDate,
+        orderDate = meta.orderDate,
+        productName = meta.productName,
+        label = meta.label,
+      }
+    end
+  end
+end
+
+function listStoredInvoiceDocuments(opts)
+  opts = opts or {}
+  local now = opts.now or os.time()
+  local since = opts.since
+  local out = {}
+  if type(LocalStorage) ~= 'table' or type(LocalStorage.invoiceDocuments) ~= 'table' then
+    return out
+  end
+  for _, meta in pairs(LocalStorage.invoiceDocuments) do
+    if type(meta) == 'table'
+        and invoiceAccountKindAllowed(meta.accountKind)
+        and invoiceDateWithinFilterMonths(meta.invoiceDate or meta.orderDate, now)
+        and (since == nil or (meta.invoiceDate or meta.orderDate or 0) >= since) then
+      table.insert(out, meta)
+    end
+  end
+  table.sort(out, function(a, b)
+    return (a.invoiceDate or 0) > (b.invoiceDate or 0)
+  end)
+  return out
+end
+
+function firstOrderProductName(order)
+  if type(order) ~= 'table' or type(order.orderPositions) ~= 'table' then
+    return nil
+  end
+  for _, pos in ipairs(order.orderPositions) do
+    if type(pos) == 'table' and type(pos.purpose) == 'string' and pos.purpose ~= '' then
+      return pos.purpose
+    end
+  end
+  return nil
+end
+
+function orderCtxForInvoiceDiscovery(order)
+  if type(order) ~= 'table' or type(order.orderCode) ~= 'string' then
+    return nil
+  end
+  local kind = order.subAccountKind
+  if kind ~= 'personal' and kind ~= 'business' then
+    return nil
+  end
+  local orderDate = order.bookingDate
+  if type(orderDate) ~= 'number' or orderDate == invalidDate then
+    return nil
+  end
+  return {
+    orderCode = order.orderCode,
+    orderDate = orderDate,
+    accountKind = kind,
+    accountNumber = order.accountNumber,
+    productName = firstOrderProductName(order),
+  }
+end
+
+function extractInvoicePopoverUrlFromAttr(raw)
+  if type(raw) ~= 'string' or raw == '' then
+    return nil
+  end
+  local url = raw:match('"url"%s*:%s*"([^"]+)"')
+  if url == nil then
+    url = raw:match("&quot;url&quot;%s*:%s*&quot;([^&]+)&quot;")
+  end
+  if type(url) ~= 'string' or url == '' then
+    return nil
+  end
+  url = url:gsub("&amp;", "&"):gsub("\\/", "/")
+  if not url:find("invoice/popover", 1, true) then
+    return nil
+  end
+  return url
+end
+
+function collectInvoicePopoverUrlsFromListHtml(html)
+  local urls = {}
+  local seen = {}
+  if html == nil then
+    return urls
+  end
+  html:xpath('.//*[@data-a-popover]'):each(function(_, node)
+    local raw = node:attr('data-a-popover')
+    local url = extractInvoicePopoverUrlFromAttr(raw)
+    if url and not seen[url] then
+      seen[url] = true
+      table.insert(urls, url)
+    end
+  end)
+  html:xpath('.//a[contains(@href,"invoice/popover")]'):each(function(_, anchor)
+    local href = anchor:attr('href')
+    if type(href) == 'string' and href ~= '' and not href:find("javascript:", 1, true) then
+      if not seen[href] then
+        seen[href] = true
+        table.insert(urls, href)
+      end
+    end
+  end)
+  return urls
+end
+
+function orderCodeFromInvoicePopoverUrl(url)
+  if type(url) ~= 'string' then
+    return nil
+  end
+  return url:match("[?&]orderId=([D%d]%d%d%-%d%d%d%d%d%d%d%-%d%d%d%d%d%d%d)")
+end
+
+function fetchInvoicePopoverHtml(popoverUrl)
+  local ok, abs = pcall(absoluteAmazonUrl, popoverUrl)
+  if not ok or type(abs) ~= 'string' then
+    return nil
+  end
+  local content, charset = connectShopRaw("GET", abs)
+  if type(content) ~= 'string' or content == '' then
+    return nil
+  end
+  return parseAmazonHtml(content, charset)
+end
+
+function productNameHintFromOrderListHtml(html, orderCode)
+  if html == nil or type(orderCode) ~= 'string' then
+    return nil
+  end
+  local hint = nil
+  html:xpath('.//div[contains(@class,"order-card") or contains(@class,"a-box")]'):each(function(_, card)
+    local blob = card:html() or card:text() or ''
+    if not blob:find(orderCode, 1, true) then
+      return
+    end
+    local link = card:xpath('.//a[contains(@class,"a-link-normal")][not(contains(@href,"invoice"))][not(contains(@href,"order-details"))]'):get(1)
+    if link ~= nil then
+      local t = link:text()
+      if type(t) == 'string' and t:gsub("%s","") ~= '' then
+        hint = t
+        return false
+      end
+    end
+  end)
+  return hint
+end
+
+function discoverInvoicesFromPopoverUrl(popoverUrl, orderCtxBase)
+  if type(popoverUrl) ~= 'string' or type(orderCtxBase) ~= 'table' then
+    return
+  end
+  local orderCode = orderCtxBase.orderCode or orderCodeFromInvoicePopoverUrl(popoverUrl)
+  if type(orderCode) ~= 'string' then
+    return
+  end
+  local ctx = {
+    orderCode = orderCode,
+    orderDate = orderCtxBase.orderDate,
+    accountKind = orderCtxBase.accountKind,
+    accountNumber = orderCtxBase.accountNumber,
+    productName = orderCtxBase.productName,
+  }
+  if type(ctx.orderDate) ~= 'number' or ctx.orderDate == invalidDate then
+    return
+  end
+  if not invoiceAccountKindAllowed(ctx.accountKind) then
+    return
+  end
+  if not invoiceDateWithinFilterMonths(ctx.orderDate, os.time()) then
+    return
+  end
+  local popHtml = fetchInvoicePopoverHtml(popoverUrl)
+  if popHtml == nil then
+    logDebug("invoice popover fetch failed", orderCode)
+    return
+  end
+  rememberInvoiceDocuments(extractInvoiceCandidates(popHtml, ctx))
+end
+
+function discoverInvoicesFromOrderListHtml(html, kind, accountNumber)
+  if html == nil then
+    return
+  end
+  if kind ~= 'personal' and kind ~= 'business' then
+    return
+  end
+  if not invoiceAccountKindAllowed(kind) then
+    return
+  end
+  local urls = collectInvoicePopoverUrlsFromListHtml(html)
+  for _, popoverUrl in ipairs(urls) do
+    local orderCode = orderCodeFromInvoicePopoverUrl(popoverUrl)
+    if orderCode ~= nil then
+      local order = LocalStorage and LocalStorage.OrderCache and LocalStorage.OrderCache[orderCode]
+      local orderDate = order and order.bookingDate
+      if type(orderDate) ~= 'number' or orderDate == invalidDate then
+        orderDate = nil
+      end
+      if orderDate == nil then
+        -- fall back: skip until bookingDate known from list card parse
+      else
+        local productName = firstOrderProductName(order)
+          or productNameHintFromOrderListHtml(html, orderCode)
+        discoverInvoicesFromPopoverUrl(popoverUrl, {
+          orderCode = orderCode,
+          orderDate = orderDate,
+          accountKind = kind,
+          accountNumber = accountNumber or (order and order.accountNumber),
+          productName = productName,
+        })
+      end
+    end
+  end
+end
+
+function discoverInvoicesFromOrderDetails(order, html)
+  local ctx = orderCtxForInvoiceDiscovery(order)
+  if ctx == nil or html == nil then
+    return
+  end
+  rememberInvoiceDocuments(extractInvoiceCandidates(html, ctx))
+  local urls = collectInvoicePopoverUrlsFromListHtml(html)
+  for _, popoverUrl in ipairs(urls) do
+    discoverInvoicesFromPopoverUrl(popoverUrl, ctx)
+  end
+end
+
+function isPdfResponse(content)
+  return type(content) == 'string' and content:sub(1, 5) == '%PDF-'
+end
+
+function downloadInvoicePdf(url)
+  local ok, abs = pcall(absoluteAmazonUrl, url)
+  if not ok or type(abs) ~= 'string' then
+    return nil, "ungültige Rechnungs-URL"
+  end
+  local content = connectShopRaw("GET", abs)
+  if isPdfResponse(content) then
+    return content, nil
+  end
+  return nil, "Antwort ist kein PDF"
+end
+
+function lookupInvoiceDocument(identifier)
+  if type(identifier) ~= 'string' or identifier == '' then
+    return nil
+  end
+  local docs = LocalStorage and LocalStorage.invoiceDocuments
+  if type(docs) ~= 'table' then
+    return nil
+  end
+  local meta = docs[identifier]
+  if type(meta) == 'table' and type(meta.url) == 'string' then
+    return meta
+  end
+  for _, candidate in pairs(docs) do
+    if type(candidate) == 'table' and candidate.identifier == identifier
+        and type(candidate.url) == 'string' then
+      return candidate
+    end
+  end
+  return nil
+end
+
+function GetStatement(account, statementId)
+  local id = statementId
+  if type(statementId) == 'table' then
+    id = statementId.id or statementId.identifier or statementId.statementId
+  end
+  if type(id) ~= 'string' or id == '' then
+    return "Amazon: Rechnungs-ID fehlt."
+  end
+  local meta = lookupInvoiceDocument(id)
+  if meta == nil then
+    return "Amazon: Unbekannte Rechnungs-ID."
+  end
+  if not invoiceAccountKindAllowed(meta.accountKind) then
+    return "Amazon: Rechnung wegen invoiceAccounts übersprungen."
+  end
+  if not invoiceDateWithinFilterMonths(meta.invoiceDate or meta.orderDate, os.time()) then
+    return "Amazon: Rechnung außerhalb von invoiceFiltersMonths."
+  end
+  local pdf, err = downloadInvoicePdf(meta.url)
+  if pdf then
+    return pdf
+  end
+  return "Amazon: Rechnungs-Download fehlgeschlagen ("..tostring(err)..")."
+end
+
+function buildKnownInvoiceIdentifierSet(knownIdentifiers)
+  local knownSet = {}
+  if type(knownIdentifiers) ~= 'table' then
+    return knownSet
+  end
+  for _, key in ipairs(knownIdentifiers) do
+    if type(key) == 'string' then
+      knownSet[key] = true
+    elseif type(key) == 'table' and type(key.identifier) == 'string' then
+      knownSet[key.identifier] = true
+    end
+  end
+  for key, flag in pairs(knownIdentifiers) do
+    if type(key) == 'string' and flag then
+      knownSet[key] = true
+    end
+  end
+  return knownSet
+end
+
+function invoiceMetaMatchesAccount(meta, account)
+  if type(account) ~= 'table' or type(account.accountNumber) ~= 'string' then
+    return true
+  end
+  if type(meta.accountNumber) ~= 'string' or meta.accountNumber == '' then
+    return true
+  end
+  return meta.accountNumber == account.accountNumber
+    or emitAccountKey(meta.accountNumber) == emitAccountKey(account.accountNumber)
+end
+
+function resolveInvoiceAccount(accounts, meta)
+  if type(accounts) ~= 'table' then
+    return nil
+  end
+  if type(meta) == 'table' and type(meta.accountNumber) == 'string' then
+    for _, acc in ipairs(accounts) do
+      if type(acc) == 'table' and (
+          acc.accountNumber == meta.accountNumber
+          or emitAccountKey(acc.accountNumber) == emitAccountKey(meta.accountNumber)) then
+        return acc
+      end
+    end
+  end
+  return accounts[1]
+end
+
+function GetAvailableStatements(account, since)
+  local list = listStoredInvoiceDocuments({ since = since })
+  local statements = {}
+  for _, meta in ipairs(list) do
+    if invoiceMetaMatchesAccount(meta, account) then
+      table.insert(statements, {
+        id = meta.identifier,
+        name = buildInvoiceFilename(meta):gsub("%.pdf$", ""),
+        periodEnd = os.date("%Y-%m-%d", meta.invoiceDate or meta.orderDate),
+        formats = "PDF",
+      })
+    end
+  end
+  return statements
+end
+
+function FetchStatements(accounts, knownIdentifiers)
+  if type(accounts) ~= 'table' or accounts[1] == nil then
+    return "Amazon: Kein Konto für den Rechnungsabruf."
+  end
+  local knownSet = buildKnownInvoiceIdentifierSet(knownIdentifiers)
+  local statements = {}
+  for _, meta in ipairs(listStoredInvoiceDocuments({})) do
+    if not knownSet[meta.identifier] then
+      local account = resolveInvoiceAccount(accounts, meta)
+      local pdf = GetStatement(account, meta.identifier)
+      if type(pdf) ~= 'string' or not isPdfResponse(pdf) then
+        print("Amazon invoice skip:", meta.identifier, pdf)
+      else
+        table.insert(statements, {
+          pdf = pdf,
+          identifier = meta.identifier,
+          name = buildInvoiceFilename(meta):gsub("%.pdf$", ""),
+          filename = buildInvoiceFilename(meta),
+          creationDate = meta.invoiceDate or meta.orderDate,
+          timezone = "Europe/Berlin",
+          account = account,
+        })
+      end
+    end
+  end
+  table.sort(statements, function(a, b)
+    return (a.creationDate or 0) > (b.creationDate or 0)
+  end)
+  return { statements = statements }
+end
+
 function EndSession ()
   clearAccountSetupState()
   tryCompleteInitialSync(os.time(), true)
-  local persistLogin = shouldPersistAmazonLoginSession(LocalStorage)
-  -- Multi-login and COOKIE: import: keep cookies; remote logout would invalidate
-  -- the jar (imported at-* tokens) for the next sync of this login.
-  if config.reallyLogout and html ~= nil and not persistLogin and not cookieImportSession then
-    local logoutElement=html:xpath('//a[contains(@id,"nav-item-signout") or contains(@href,"sign-out")]')
-    if logoutElement ~= nil then
-      print("Logout")
-      local logoutResponse=logoutElement:click()
-      if logoutResponse ~= nil then
-        html=connectShop(logoutResponse)
-      end
-    else
-      print("error: logout link not found")
-    end
-  end
+  -- Do not remote-sign-out: MoneyMoney may call FetchStatements after EndSession.
+  -- Cookies remain in LocalStorage; connectShopRaw restores them via ensureAmazonShopConnection.
   if type(LocalStorage) == 'table' then
     suspendAmazonLoginState(LocalStorage)
   end

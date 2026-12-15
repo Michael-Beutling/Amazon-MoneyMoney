@@ -2,7 +2,7 @@
 
 Bestellungen von amazon.de als Umsätze in MoneyMoney.
 
-Version: **2.12**
+Version: **2.13**
 Repository: https://github.com/rosch100/Amazon-MoneyMoney
 Gemeinsame Infos: https://github.com/rosch100/moneymoney-extensions
 
@@ -14,10 +14,10 @@ Dateiname: **`amazon-bestellungen.lua`** (nicht `amazon-orders.lua` — der Name
 durch die Erweiterung von Michael Beutling belegt; alle Extensions liegen im selben
 Download-Verzeichnis).
 
-Aus diesem Repository (aktuell **unsigniert**, Version 2.12 — Signatur ausstehend):
+Aus diesem Repository (aktuell **unsigniert**, Version 2.13 — Signatur ausstehend):
 [amazon-bestellungen.lua](https://raw.githubusercontent.com/rosch100/Amazon-MoneyMoney/master/amazon-bestellungen.lua)
 
-Website-Download unter diesem Namen: **2.04** signiert; dieses Repo ist **2.12** (Signatur ausstehend).
+Website-Download unter diesem Namen: **2.04** signiert; dieses Repo ist **2.13** (Signatur ausstehend).
 
 Datei nach
 `~/Library/Containers/com.moneymoney-app.retail/Data/Library/Application Support/MoneyMoney/Extensions`
@@ -114,6 +114,16 @@ unterdrückt. Das gilt auch bei Rücksendungen. Nicht passende Warenkorb-Gutsche
 bleiben in Bestellungen ohne Rückgabe erhalten; in Bestellungen mit Rückgabe
 werden nicht gepaarte Gutscheine und Rabatte nicht gebucht.
 
+### Rechnungen (Dokumente)
+
+Beim Umsatzabruf sammelt die Erweiterung Rechnungs-Links aus der Bestellliste
+(Popover „Rechnung“, Privat und Business). Echte PDFs liegen unter
+`/documents/download/…/invoice.pdf`; Druckübersichten und „Rechnung anfordern“
+werden verworfen. Abruf in MoneyMoney über **Dokumente abrufen**
+(`FetchStatements`). Dateiname: `YYYYMMDD Produkt.pdf` (Rechnungsdatum aus HTML,
+sonst Bestelldatum). Steuerung: `invoiceAccounts`, `invoiceFiltersMonths`
+(z. B. `2` für die letzten zwei Monate).
+
 ### Buchungsarten
 
 Die Kontonotiz `ledgerMode` legt fest, wie Käufe und Erstattungen gebucht werden.
@@ -201,6 +211,8 @@ Nur `blackListOrders` ist als Alias von `blacklistOrders` erlaubt.
 | `ledgerMode` | `normal` | Buchungsart festlegen. Siehe [Buchungsarten](#buchungsarten). |
 | `limitOrders` | `250` | Obergrenze neuer Bestellungen und Detailseiten pro Abruf. |
 | `scanFiltersMonths` | `0` | Altersfenster der Listenfilter in Monaten. Jahresfilter können zusätzliche ältere Bestellungen umfassen. `0` = alle angebotenen Zeiträume. |
+| `invoiceAccounts` | `all` | Welche Kontoarten Rechnungs-PDFs entdecken/abrufen: `all`, `personal` oder `business`. |
+| `invoiceFiltersMonths` | `0` | Altersfenster für Rechnungs-Discovery und Dokumentenabruf in Monaten (`0` = kein Extra-Limit). Unabhängig von `scanFiltersMonths`. |
 | `cookieLanguage` | leer | Sprache der Amazon-Seiten, z. B. `de-DE` oder `en-GB`. Leer = Deutsch (`de-DE`). Wird als Cookie `lc-acbde` mit Unterstrich gesetzt (`de_DE`). |
 | `orderDetailsUrl` | `/your-orders/order-details?orderID=` | Pfadpräfix der Bestelldetails; Bestellnummer wird angehängt. |
 | `debug` | `false` | `true` schaltet die Detail-Protokollierung ein. Die Zeilen stehen im MoneyMoney-Protokollfenster (Fenster → Protokollfenster). Sie können Bestellnummern, Links, Notiz-Werte und Texte aus Login-Seiten enthalten. Nur zur Fehlersuche verwenden und danach wieder entfernen. Ohne `debug` erscheinen nur Ergebnisse, Warnungen und Fehler. |

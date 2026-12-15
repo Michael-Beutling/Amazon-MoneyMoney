@@ -1,0 +1,36 @@
+-- Run: test/run.sh test/test_invoice_settings.lua
+package.path = "./test/?.lua;" .. package.path
+local mm = require("mm_shim")
+local env = mm.loadPlugin("amazon-bestellungen.lua")
+
+assert(env.normalizeInvoiceAccounts(nil) == "all")
+assert(env.normalizeInvoiceAccounts("personal") == "personal")
+assert(env.normalizeInvoiceAccounts("business") == "business")
+assert(env.normalizeInvoiceAccounts("all") == "all")
+assert(env.normalizeInvoiceAccounts("nope") == "all")
+
+env.applyAccountAttribute("invoiceAccounts", "personal", true)
+assert(env.invoiceAccountKindAllowed("personal") == true)
+assert(env.invoiceAccountKindAllowed("business") == false)
+env.applyAccountAttribute("invoiceAccounts", "business", true)
+assert(env.invoiceAccountKindAllowed("personal") == false)
+assert(env.invoiceAccountKindAllowed("business") == true)
+env.applyAccountAttribute("invoiceAccounts", "all", true)
+assert(env.invoiceAccountKindAllowed("personal") == true)
+assert(env.invoiceAccountKindAllowed("business") == true)
+
+env.applyAccountAttribute("invoiceFiltersMonths", "0", true)
+local now = os.time({year=2026, month=12, day=15, hour=12})
+local old = os.time({year=2025, month=1, day=1, hour=12})
+assert(env.invoiceDateWithinFilterMonths(old, now) == true)
+env.applyAccountAttribute("invoiceFiltersMonths", "6", true)
+local recent = os.time({year=2026, month=10, day=1, hour=12})
+assert(env.invoiceDateWithinFilterMonths(recent, now) == true)
+assert(env.invoiceDateWithinFilterMonths(old, now) == false)
+env.applyAccountAttribute("invoiceFiltersMonths", "2", true)
+local twoMonthsAgo = os.time({year=2026, month=10, day=20, hour=12})
+local threeMonthsAgo = os.time({year=2026, month=9, day=1, hour=12})
+assert(env.invoiceDateWithinFilterMonths(twoMonthsAgo, now) == true)
+assert(env.invoiceDateWithinFilterMonths(threeMonthsAgo, now) == false)
+
+print("test_invoice_settings: OK")
