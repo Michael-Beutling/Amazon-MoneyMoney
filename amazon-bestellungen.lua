@@ -795,6 +795,44 @@ function removeOrderContraTransactions(transactions, firstIndex, orderCode)
   return removed
 end
 
+--- Drops Mix-Gegenbuchungen unknown to MoneyMoney (deleted), so mix catch-up
+--- can run while still in mix. Requires every stored non-mix row to be known;
+--- otherwise a partial purchase delete would rebuild Mix from a stale snapshot.
+function purgeUnknownStoredMixContraTransactions(order, accountNumber, isKnownTransactionId)
+  if type(isKnownTransactionId)~='function' then
+    return 0
+  end
+  local stored=cachedOrderTransactionsForAccount(order, accountNumber)
+  if type(stored)~='table' then
+    return 0
+  end
+  local sawNonMix=false
+  for _,transaction in ipairs(stored) do
+    if not isMixContraTransaction(transaction) then
+      sawNonMix=true
+      local id=transaction.transactionId
+      if type(id)~='string' or id=='' or isKnownTransactionId(id)==nil then
+        return 0
+      end
+    end
+  end
+  if not sawNonMix then
+    return 0
+  end
+  local removed=0
+  for index=#stored,1,-1 do
+    local transaction=stored[index]
+    if isMixContraTransaction(transaction) then
+      local id=transaction.transactionId
+      if type(id)~='string' or id=='' or isKnownTransactionId(id)==nil then
+        table.remove(stored, index)
+        removed=removed+1
+      end
+    end
+  end
+  return removed
+end
+
 function accountTransactionsEqual(left, right)
   for key,value in pairs(left) do
     if right[key] ~= value then
@@ -1245,7 +1283,7 @@ end
 local baseurl='https://www'..const.domain
 
 -- NOTE: version must be a Lua number (no letters).
-WebBanking{version  = 2.17,
+WebBanking{version  = 2.18,
   url         = baseurl,
   services    = const.services,
   description = const.description}
@@ -2770,6 +2808,13 @@ function orderOutsideScanFiltersMonths(order, now)
 end
 
 function appendOrderToRefresh(ctx, order, orderCode)
+  -- In mix: drop only Mix rows MoneyMoney no longer knows, before new emits.
+  -- Outside mix: keep stored Mix rows (period catch-up ignores them); wiping
+  -- known Mix would force wrong catch-up amounts on return to mix.
+  if ctx.contra == 'order' and not ctx.resyncDeletedTransactions then
+    purgeUnknownStoredMixContraTransactions(
+      order, ctx.accountNumber, ctx.isKnownTransactionId)
+  end
   if not ctx.resyncDeletedTransactions
       and orderOutsideScanFiltersMonths(order, type(ctx.now) == 'number' and ctx.now or os.time()) then
     return
@@ -10035,6 +10080,7 @@ function refreshAccountSteps (account, since, isKnownTransactionId)
     contra=ledgerProfile.contra,
     now=now,
     balance=0,
+    isKnownTransactionId=isKnownTransactionId,
   }
   for orderCode,order in pairs(LocalStorage.OrderCache) do
     if not orderBlacklist[orderCode] and orderMatchesMoneyMoneyAccount(order, ctx.accountNumber) then

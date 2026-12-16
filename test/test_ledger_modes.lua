@@ -577,49 +577,243 @@ end
 assertPeriodBackfillAfterMix("monthly","Amazon Monatsausgleich",2)
 assertPeriodBackfillAfterMix("yearly","Amazon Jahresausgleich",1)
 
--- monthly→yearly must not reuse monthly periodContraCovered identities.
-do
-  local monthlyFirst=refresh("monthly")
-  assert(close(sum(monthlyFirst.transactions),0),"monthly baseline before yearly switch")
+-- monthly↔yearly must not reuse the other mode's periodContraCovered identities.
+local function assertPeriodModeSwitch(fromMode, toMode, namePrefix, expectedOffsets)
+  local first=refresh(fromMode)
+  assert(close(sum(first.transactions),0),fromMode.." baseline before "..toMode.." switch")
   local known={}
-  for _,transaction in ipairs(monthlyFirst.transactions) do
+  for _,transaction in ipairs(first.transactions) do
     if type(transaction.transactionId)=="string" then
       known[transaction.transactionId]=true
     end
   end
-  local yearlyAfterMonthly=env.RefreshAccount({
+  local switched=env.RefreshAccount({
     accountNumber="test@example.com",
     owner="test@example.com",
-    attributes={ledgerMode="yearly"},
+    attributes={ledgerMode=toMode},
   },os.time()-7*86400,function(id)
     if known[id] then return id end
     return nil
   end)
-  local yearOffsets=0
+  local offsets=0
   local other=0
-  for _,transaction in ipairs(yearlyAfterMonthly.transactions) do
-    if transaction.name=="Amazon Jahresausgleich 2026" then
-      yearOffsets=yearOffsets+1
-      assert(close(transaction.amount,39.99),"yearly after monthly amount")
+  for _,transaction in ipairs(switched.transactions) do
+    if transaction.name:find(namePrefix,1,true)==1 then
+      offsets=offsets+1
+      assert(transaction.amount>0,toMode.." after "..fromMode.." must credit purchases")
     else
       other=other+1
     end
   end
-  assert(other==0,"monthly→yearly must not re-emit purchases")
-  assert(yearOffsets==1,"monthly→yearly must emit one Jahresausgleich")
-  local yearlyAgain=env.RefreshAccount({
+  assert(other==0,fromMode.."→"..toMode.." must not re-emit purchases")
+  assert(offsets==expectedOffsets,
+    fromMode.."→"..toMode.." must emit "..tostring(expectedOffsets).." Sammelbuchung(en)")
+  assert(close(sum(switched.transactions),39.99),
+    fromMode.."→"..toMode.." backfill must balance the underlying purchases")
+  local again=env.RefreshAccount({
     accountNumber="test@example.com",
     owner="test@example.com",
-    attributes={ledgerMode="yearly"},
+    attributes={ledgerMode=toMode},
   },os.time()-7*86400,function(id)
     if known[id] then return id end
-    for _,transaction in ipairs(yearlyAfterMonthly.transactions) do
+    for _,transaction in ipairs(switched.transactions) do
       if transaction.transactionId==id then return id end
     end
     return nil
   end)
-  assert(#yearlyAgain.transactions==0,
-    "yearly stay quiet once yearly coverage is recorded")
+  assert(#again.transactions==0,
+    toMode.." stay quiet once "..toMode.." coverage is recorded")
+end
+assertPeriodModeSwitch("monthly","yearly","Amazon Jahresausgleich",1)
+assertPeriodModeSwitch("yearly","monthly","Amazon Monatsausgleich",2)
+
+local function knownIds(transactions, skipMixContra)
+  local known={}
+  for _,transaction in ipairs(transactions) do
+    if type(transaction.transactionId)=="string"
+        and not (skipMixContra and env.isMixContraTransaction(transaction)) then
+      known[transaction.transactionId]=true
+    end
+  end
+  return known
+end
+
+local function countMixContras(transactions)
+  local contras=0
+  local other=0
+  for _,transaction in ipairs(transactions) do
+    if env.isMixContraTransaction(transaction) then
+      contras=contras+1
+    else
+      other=other+1
+    end
+  end
+  return contras, other
+end
+
+local function refreshMode(mode, known)
+  return env.RefreshAccount({
+    accountNumber="test@example.com",
+    owner="test@example.com",
+    attributes={ledgerMode=mode},
+  },os.time()-7*86400,function(id)
+    if known[id] then return id end
+    return nil
+  end)
+end
+
+-- monthly/yearly→mix: OrderCache has no Mix-Gegenbuchungen yet → catch-up emits them.
+local function assertMixBackfillAfterPeriod(fromMode)
+  local first=refresh(fromMode)
+  assert(close(sum(first.transactions),0),fromMode.." baseline before mix switch")
+  local mixAfter=refreshMode("mix", knownIds(first.transactions, false))
+  local contras, other=countMixContras(mixAfter.transactions)
+  assert(other==0,fromMode.."→mix must not re-emit purchases")
+  assert(contras==3,fromMode.."→mix must emit one Gegenbuchung per booking day")
+  assert(close(sum(mixAfter.transactions),39.99),
+    fromMode.."→mix backfill must balance the underlying purchases")
+end
+assertMixBackfillAfterPeriod("monthly")
+assertMixBackfillAfterPeriod("yearly")
+
+-- monthly→mix with a new refund in the same pass must stay balanced (no double offset).
+do
+  local monthlyFirst=refresh("monthly")
+  assert(close(sum(monthlyFirst.transactions),0),"monthly baseline before mix+refund")
+  local known=knownIds(monthlyFirst.transactions, false)
+  local refundDate=os.time({year=2026,month=11,day=1,hour=12})
+  env.LocalStorage.OrderCache["303-2222222-2222222"].refundTransactions={
+    [refundDate]={[500]={}},
+  }
+  local mixWithRefund=refreshMode("mix", known)
+  local refundLines=0
+  local refundDayNet=0
+  for _,transaction in ipairs(mixWithRefund.transactions) do
+    if transaction.bookingDate==refundDate then
+      refundLines=refundLines+1
+      refundDayNet=refundDayNet+transaction.amount
+    end
+  end
+  assert(refundLines>=2,"monthly→mix with refund emits refund and its Gegenbuchung")
+  assert(close(refundDayNet,0),"monthly→mix refund day must net to zero in-batch")
+  assert(close(sum(mixWithRefund.transactions),39.99),
+    "monthly→mix with refund must only offset prior purchases net")
+end
+
+-- mix→period→mix after Mix deleted in MoneyMoney: unknown IDs → re-emit.
+local function assertMixBackfillAfterMixViaPeriod(periodMode)
+  local mixFirst=refresh("mix")
+  assert(close(sum(mixFirst.transactions),0),"mix baseline before "..periodMode)
+  local known=knownIds(mixFirst.transactions, true)
+  local periodAfterMix=refreshMode(periodMode, known)
+  for _,transaction in ipairs(periodAfterMix.transactions) do
+    if type(transaction.transactionId)=="string" then
+      known[transaction.transactionId]=true
+    end
+  end
+  local mixAgain=refreshMode("mix", known)
+  local contras, other=countMixContras(mixAgain.transactions)
+  assert(other==0,"mix→"..periodMode.."→mix must not re-emit purchases")
+  assert(contras==3,
+    "mix→"..periodMode.."→mix must re-emit Gegenbuchungen after period mode")
+  assert(close(sum(mixAgain.transactions),39.99),
+    "mix→"..periodMode.."→mix backfill must balance purchases")
+end
+assertMixBackfillAfterMixViaPeriod("monthly")
+assertMixBackfillAfterMixViaPeriod("yearly")
+
+-- mix→monthly→mix while Mix still in MoneyMoney: keep known Mix, only new refund.
+do
+  local mixFirst=refresh("mix")
+  assert(close(sum(mixFirst.transactions),0),"mix baseline before kept-ID return")
+  local known=knownIds(mixFirst.transactions, false)
+  local monthlyAfter=refreshMode("monthly", known)
+  for _,transaction in ipairs(monthlyAfter.transactions) do
+    if type(transaction.transactionId)=="string" then
+      known[transaction.transactionId]=true
+    end
+  end
+  local refundDate=os.time({year=2026,month=11,day=1,hour=12})
+  env.LocalStorage.OrderCache["303-2222222-2222222"].refundTransactions={
+    [refundDate]={[500]={}},
+  }
+  local mixKept=refreshMode("mix", known)
+  local purchaseDayOffsets=0
+  local refundDayNet=0
+  for _,transaction in ipairs(mixKept.transactions) do
+    if transaction.bookingDate==refundDate then
+      refundDayNet=refundDayNet+transaction.amount
+    elseif env.isMixContraTransaction(transaction) then
+      purchaseDayOffsets=purchaseDayOffsets+1
+    end
+  end
+  assert(purchaseDayOffsets==0,
+    "kept Mix IDs must not re-emit purchase-day Gegenbuchungen")
+  assert(close(refundDayNet,0),"kept-ID return: refund day nets to zero")
+  assert(close(sum(mixKept.transactions),0),
+    "kept-ID return emits only the balanced refund pair")
+end
+
+-- Stale Mix rows while still on mix (deleted in MoneyMoney) → catch-up without mode detour.
+do
+  local mixFirst=refresh("mix")
+  assert(close(sum(mixFirst.transactions),0),"mix baseline before stale-cache catch-up")
+  local mixStale=refreshMode("mix", knownIds(mixFirst.transactions, true))
+  local contras, other=countMixContras(mixStale.transactions)
+  assert(other==0,"stale mix cache catch-up must not re-emit purchases")
+  assert(contras==3,"stale mix cache catch-up must re-emit Gegenbuchungen")
+  assert(close(sum(mixStale.transactions),39.99),
+    "stale mix cache catch-up must balance purchases")
+end
+
+-- Partial purchase delete + Mix delete on one order: do not rebuild Mix from stale snapshot.
+do
+  local mixFirst=refresh("mix")
+  local orderCode="303-1111111-1111111"
+  local order=env.LocalStorage.OrderCache[orderCode]
+  local stored=env.cachedOrderTransactionsForAccount(order,"test@example.com")
+  local known={}
+  local skippedPurchase=false
+  local mixBefore=0
+  for _,transaction in ipairs(stored) do
+    if env.isMixContraTransaction(transaction) then
+      mixBefore=mixBefore+1
+    elseif type(transaction.transactionId)=="string" then
+      if not skippedPurchase and transaction.amount<0 then
+        skippedPurchase=true
+      else
+        known[transaction.transactionId]=true
+      end
+    end
+  end
+  assert(skippedPurchase and mixBefore>0,"partial-delete fixture needs purchase+Mix")
+  for code,other in pairs(env.LocalStorage.OrderCache) do
+    if code~=orderCode then
+      local entries=env.cachedOrderTransactionsForAccount(other,"test@example.com")
+      if type(entries)=="table" then
+        for _,transaction in ipairs(entries) do
+          if type(transaction.transactionId)=="string" then
+            known[transaction.transactionId]=true
+          end
+        end
+      end
+    end
+  end
+  local mixPartial=refreshMode("mix", known)
+  local mixAfter=0
+  for _,transaction in ipairs(
+      env.cachedOrderTransactionsForAccount(order,"test@example.com")) do
+    if env.isMixContraTransaction(transaction) then
+      mixAfter=mixAfter+1
+    end
+  end
+  assert(mixAfter==mixBefore,
+    "partial purchase delete must keep Mix rows until resync")
+  for _,transaction in ipairs(mixPartial.transactions) do
+    assert(not (env.isMixContraTransaction(transaction)
+        and transaction.endToEndReference==orderCode),
+      "partial purchase delete must not emit Mix for the incomplete order")
+  end
 end
 
 -- A real purchase titled like Mix-Gegenbuchung must still enter period sums.

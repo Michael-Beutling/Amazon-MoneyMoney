@@ -194,6 +194,14 @@ Perioden-Sammelbuchungen aus den Bestellumsätzen (Mix-Gegenbuchungen zählen
 nicht mit). Alte Mix-Gegenbuchungen in MoneyMoney bei Bedarf manuell löschen,
 sonst stehen beide Ausgleichsarten nebeneinander.
 
+Von `monthly` oder `yearly` nach `mix` (auch nach früherem `mix`): Der nächste
+Abruf erzeugt nur die noch fehlenden Mix-Gegenbuchungen. Im Bestellcache
+bleiben frühere Mix-Zeilen erhalten, solange MoneyMoney sie noch kennt — so
+entstehen keine falschen Zusatzausgleiche. Gelöschte Mix-IDs entfernt der
+Abruf aus dem Cache und stellt sie wieder her. Alte Perioden-Sammelbuchungen
+in MoneyMoney bei Bedarf manuell löschen, sonst stehen beide Ausgleichsarten
+nebeneinander.
+
 Von `mix`, `monthly` oder `yearly` zurück nach `normal`: Es entstehen keine
 neuen Ausgleichsbuchungen. Neue Käufe und Erstattungen werden wieder wie bei
 `normal` gebucht. Bereits vorhandene Ausgleichsbuchungen in MoneyMoney bleiben
