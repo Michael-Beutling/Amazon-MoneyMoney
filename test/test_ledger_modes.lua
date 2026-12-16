@@ -577,6 +577,35 @@ end
 assertPeriodBackfillAfterMix("monthly","Amazon Monatsausgleich",2)
 assertPeriodBackfillAfterMix("yearly","Amazon Jahresausgleich",1)
 
+-- A real purchase titled like Mix-Gegenbuchung must still enter period sums.
+do
+  local day=os.time({year=2026,month=4,day=3,hour=12})
+  local purchase={
+    name="Amazon Gegenbuchung",
+    purpose="Echter Artikel",
+    amount=-12.5,
+    bookingDate=day,
+    endToEndReference="303-6666666-6666666",
+  }
+  assert(env.isMixContraTransaction(purchase)~=true,
+    "purchase with Gegenbuchung title must not count as Mix-Gegenbuchung")
+  local profile=env.ledgerModeProfile("monthly")
+  env.LocalStorage.periodContraCovered=nil
+  env.LocalStorage.OrderCache={}
+  local order={
+    orderCode="303-6666666-6666666",
+    accountNumber="test@example.com",
+    subAccountKind="personal",
+  }
+  env.rememberOrderTransactions(order,"test@example.com",{purchase},1,true)
+  env.LocalStorage.OrderCache[order.orderCode]=order
+  local ctx={accountNumber="test@example.com",transactions={},now=day}
+  assert(env.appendMissingPeriodContraTransactions(ctx,profile)==1,
+    "titled purchase must still get a Monatsausgleich")
+  assert(close(ctx.transactions[1].amount,12.5),
+    "period offset must balance the titled purchase")
+end
+
 -- Mix Gegenbuchung groups by calendar day (items and summary extras share bookingDate+1).
 local function assertMixVoucherContra(bookingDate, label)
   local order={

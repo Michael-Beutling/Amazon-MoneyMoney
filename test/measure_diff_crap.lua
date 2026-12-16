@@ -88,7 +88,6 @@ local targets = {
   "startFullHistoryReimport",
   "mixContraCalendarDay",
   "isMixContraTransaction",
-  "orderContraTransactionName",
   "addBookingDateAmount",
 }
 

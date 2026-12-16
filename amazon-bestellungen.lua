@@ -7940,10 +7940,6 @@ function isOrderContraPurpose(purpose, orderCode)
     and purpose:find(orderContraPurposePrefix(orderCode),1,true)==1
 end
 
-function orderContraTransactionName()
-  return encodeFormText(const.orderContraName)
-end
-
 function countStoredOrderContraTransactions(order, accountNumber, orderCode, requireTransactionId)
   local contraIndex=0
   for _,stored in ipairs(cachedOrderTransactionsForAccount(order,accountNumber) or {}) do
@@ -7984,10 +7980,8 @@ function isMixContraTransaction(transaction)
   if type(transaction)~='table' then
     return false
   end
-  if type(transaction.name)=='string'
-      and transaction.name==orderContraTransactionName() then
-    return true
-  end
+  -- Purpose lead is the synthetic marker. Name alone is unsafe: Amazon item titles
+  -- can equal orderContraName and would then be dropped from period sums.
   return type(transaction.purpose)=='string'
     and transaction.purpose:find(orderContraPurposePrefix(''),1,true)==1
 end
