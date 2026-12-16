@@ -3,7 +3,7 @@
 Bestellungen von amazon.de als Umsätze in MoneyMoney — und Rechnungs-PDFs
 über *Dokumente abrufen* (Privat und Amazon Business).
 
-Version: **2.15**
+Version: **2.16**
 
 Repository: https://github.com/rosch100/Amazon-MoneyMoney
 
@@ -17,7 +17,7 @@ Dateiname: **`amazon-bestellungen.lua`**. Der Name `amazon-orders.lua` ist durch
 die Erweiterung von Michael Beutling belegt; alle Erweiterungen liegen im selben
 Download-Verzeichnis.
 
-Aus diesem Repository (unsigniert, Version 2.15, Signatur ausstehend):
+Aus diesem Repository (unsigniert, Version 2.16, Signatur ausstehend):
 [amazon-bestellungen.lua](https://raw.githubusercontent.com/rosch100/Amazon-MoneyMoney/master/amazon-bestellungen.lua)
 
 Unter demselben Dateinamen bietet die Website weiterhin die signierte Version
@@ -188,6 +188,11 @@ fehlenden Ausgleichsbuchungen. Vorhandene Umsätze und ihre Kategorien bleiben.
 Löschen oder `resetCache` sind dafür nicht nötig. Fehlen lokal gespeicherte
 Bestellumsätze (sehr alte Importe), kann der Nachlauf die betroffenen
 Bestellungen nicht ausgleichen — dann neu importieren.
+
+Von `mix` nach `monthly` oder `yearly`: Der nächste Abruf erzeugt die
+Perioden-Sammelbuchungen aus den Bestellumsätzen (Mix-Gegenbuchungen zählen
+nicht mit). Alte Mix-Gegenbuchungen in MoneyMoney bei Bedarf manuell löschen,
+sonst stehen beide Ausgleichsarten nebeneinander.
 
 Von `mix`, `monthly` oder `yearly` zurück nach `normal`: Es entstehen keine
 neuen Ausgleichsbuchungen. Neue Käufe und Erstattungen werden wieder wie bei

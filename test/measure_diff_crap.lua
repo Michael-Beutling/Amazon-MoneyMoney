@@ -86,6 +86,10 @@ local targets = {
   "takeMojibakeSequence",
   "repairLatin1Utf8Mojibake",
   "startFullHistoryReimport",
+  "mixContraCalendarDay",
+  "isMixContraTransaction",
+  "orderContraTransactionName",
+  "addBookingDateAmount",
 }
 
 local function extractFunction(name)
