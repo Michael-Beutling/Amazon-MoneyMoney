@@ -315,6 +315,8 @@ local const={
   floatingBalanceName="Amazon Ausgleich",
   floatingBalancePurpose="Saldoausgleich (wird bei jedem Abruf aktualisiert)",
   floatingBalanceRef="AMAZON-AUSGLEICH",
+  orderContraName="Amazon Gegenbuchung",
+  orderContraPurposeLead="Gegenbuchung für Bestellung ",
   incompleteHarvestName="Es sind noch weitere Bestellungen offen…",
   incompleteHarvestPurposePrefix="Bitte erneut abrufen",
   incompleteHarvestRef="AMAZON-INCOMPLETE-HARVEST",
@@ -1243,7 +1245,7 @@ end
 local baseurl='https://www'..const.domain
 
 -- NOTE: version must be a Lua number (no letters).
-WebBanking{version  = 2.15,
+WebBanking{version  = 2.16,
   url         = baseurl,
   services    = const.services,
   description = const.description}
@@ -7928,12 +7930,16 @@ function refreshAccountLedgerProfile(_accountNumber)
 end
 
 function orderContraPurposePrefix(orderCode)
-  return encodeFormText("Gegenbuchung für Bestellung "..tostring(orderCode or ''))
+  return encodeFormText(const.orderContraPurposeLead..tostring(orderCode or ''))
 end
 
 function isOrderContraPurpose(purpose, orderCode)
   return type(purpose)=='string'
     and purpose:find(orderContraPurposePrefix(orderCode),1,true)==1
+end
+
+function orderContraTransactionName()
+  return encodeFormText(const.orderContraName)
 end
 
 function countStoredOrderContraTransactions(order, accountNumber, orderCode, requireTransactionId)
@@ -7948,15 +7954,44 @@ function countStoredOrderContraTransactions(order, accountNumber, orderCode, req
   return contraIndex
 end
 
+--- Calendar day for mix Gegenbuchungen (README: pro Buchungstag).
+--- Positions use bookingDate+1 while summary extras use bookingDate; both must net.
+function mixContraCalendarDay(bookingDate)
+  if type(bookingDate)~='number' then
+    return nil
+  end
+  local parts=os.date('*t', bookingDate)
+  return os.time({
+    year=parts.year, month=parts.month, day=parts.day,
+    hour=12, min=0, sec=0,
+  })
+end
+
 function addBookingDateAmount(sums, dates, bookingDate, amount)
   if type(bookingDate)~='number' or type(amount)~='number' then
     return
   end
-  if sums[bookingDate]==nil then
-    sums[bookingDate]=0
-    dates[#dates+1]=bookingDate
+  local day=mixContraCalendarDay(bookingDate)
+  if day==nil then
+    return
   end
-  sums[bookingDate]=sums[bookingDate]+amount
+  if sums[day]==nil then
+    sums[day]=0
+    dates[#dates+1]=day
+  end
+  sums[day]=sums[day]+amount
+end
+
+function isMixContraTransaction(transaction)
+  if type(transaction)~='table' then
+    return false
+  end
+  if type(transaction.name)=='string'
+      and transaction.name==orderContraTransactionName() then
+    return true
+  end
+  return type(transaction.purpose)=='string'
+    and transaction.purpose:find(orderContraPurposePrefix(''),1,true)==1
 end
 
 function appendOrderContraFromDateSums(ctx, order, orderCode, sums, dates, contraIndex)
@@ -7968,8 +8003,8 @@ function appendOrderContraFromDateSums(ctx, order, orderCode, sums, dates, contr
       contraIndex=contraIndex+1
       added=added+1
       table.insert(ctx.transactions, makeAccountTransaction(
-        order,orderCode,"Amazon Gegenbuchung",amount,date,
-        "Gegenbuchung für Bestellung "..orderCode.." ("..contraIndex..")"))
+        order,orderCode,const.orderContraName,amount,date,
+        const.orderContraPurposeLead..orderCode.." ("..contraIndex..")"))
     end
   end
   return contraIndex, added
@@ -8125,7 +8160,8 @@ function appendPeriodContraTransactions(ctx,profile,isKnownTransactionId)
   -- MoneyMoney's similarity check ignores order references and account IDs.
   -- Remove matching rows before calculating offsets so they cannot skew totals.
   for _,transaction in ipairs(unique) do
-    if type(transaction.bookingDate)=='number'
+    if not isMixContraTransaction(transaction)
+        and type(transaction.bookingDate)=='number'
         and type(transaction.amount)=='number' and transaction.amount~=0 then
       local period=os.date(profile.periodFmt,transaction.bookingDate)
       if sums[period]==nil then
@@ -8154,6 +8190,7 @@ end
 
 --- Monthly/yearly Sammelbuchungen for already imported snapshot rows.
 --- Only rows not yet covered by a prior period contra (LocalStorage.periodContraCovered).
+--- Mix Gegenbuchungen are ignored so a switch from mix still yields period offsets.
 function appendMissingPeriodContraTransactions(ctx,profile)
   if type(ctx)~='table' or type(profile)~='table' or profile.contra~='period' then
     return 0
@@ -8166,7 +8203,8 @@ function appendMissingPeriodContraTransactions(ctx,profile)
   local skipIdentities={}
   local uniqueByKey={}
   for _,transaction in ipairs(ctx.transactions) do
-    if not isPeriodContraTransaction(transaction, profile) then
+    if not isPeriodContraTransaction(transaction, profile)
+        and not isMixContraTransaction(transaction) then
       skipIdentities[transactionIdentityHash(transaction)]=true
       uniqueByKey[moneyMoneyTransactionKey(transaction)]=true
     end
@@ -8178,6 +8216,7 @@ function appendMissingPeriodContraTransactions(ctx,profile)
     if orderMatchesMoneyMoneyAccount(order, ctx.accountNumber) then
       for _,stored in ipairs(cachedOrderTransactionsForAccount(order,ctx.accountNumber) or {}) do
         if not isPeriodContraTransaction(stored, profile)
+            and not isMixContraTransaction(stored)
             and type(stored.bookingDate)=='number'
             and type(stored.amount)=='number' and stored.amount~=0 then
           local identity=transactionIdentityHash(stored)

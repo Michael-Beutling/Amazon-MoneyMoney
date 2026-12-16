@@ -540,4 +540,119 @@ do
   assert(countPeriodOffsets(ctx3.transactions)==1,"run3 only offsets D")
 end
 
+-- mix→monthly must ignore stored Mix-Gegenbuchungen when backfilling Sammelbuchungen.
+do
+  local mixFirst=refresh("mix")
+  assert(close(sum(mixFirst.transactions),0),"mix baseline before monthly switch")
+  local known={}
+  for _,transaction in ipairs(mixFirst.transactions) do
+    if type(transaction.transactionId)=="string" then
+      known[transaction.transactionId]=true
+    end
+  end
+  local monthlyAfterMix=env.RefreshAccount({
+    accountNumber="test@example.com",
+    owner="test@example.com",
+    attributes={ledgerMode="monthly"},
+  },os.time()-7*86400,function(id)
+    if known[id] then return id end
+    return nil
+  end)
+  local monthlyOffsets=0
+  local other=0
+  for _,transaction in ipairs(monthlyAfterMix.transactions) do
+    if transaction.name:find("Amazon Monatsausgleich",1,true)==1 then
+      monthlyOffsets=monthlyOffsets+1
+      assert(transaction.amount>0,"monthly backfill after mix must credit the purchases")
+    else
+      other=other+1
+    end
+  end
+  assert(other==0,"mix→monthly must not re-emit purchases or Mix-Gegenbuchungen")
+  assert(monthlyOffsets==2,"mix→monthly must emit one Sammelbuchung per unbalanced month")
+  assert(close(sum(monthlyAfterMix.transactions),39.99),
+    "mix→monthly backfill must balance the underlying purchases")
+end
+
+-- Mix Gegenbuchung groups by calendar day (positions use bookingDate+1, extras bookingDate).
+do
+  local day=os.time({year=2026,month=6,day=15,hour=12})
+  local order={
+    orderCode="303-8888888-8888888",
+    accountNumber="test@example.com",
+    subAccountKind="personal",
+    orderPositions={{purpose="Item X",amount=3000,qty=1}},
+    orderSum=3000,
+    orderTotal=2500,
+    bookingDate=day,
+    detailsParsed=true,
+    detailsDate=os.time()+86400,
+    summaryExtras={{name="Gutschein eingelöst",amount=-500}},
+  }
+  local ctx={
+    transactions={},
+    accountNumber="test@example.com",
+    divisor=-100,
+    contra="order",
+    now=os.time(),
+  }
+  env.LocalStorage.OrderCache={[order.orderCode]=order}
+  env.appendOrderToRefresh(ctx,order,order.orderCode)
+  local contraCount=0
+  local contraAmount=0
+  for _,transaction in ipairs(ctx.transactions) do
+    if transaction.name=="Amazon Gegenbuchung" then
+      contraCount=contraCount+1
+      contraAmount=contraAmount+transaction.amount
+    end
+  end
+  assert(contraCount==1,
+    "mix must emit one Gegenbuchung per calendar day when voucher shares the day")
+  assert(close(contraAmount,25),
+    "mix Gegenbuchung must net item and Gutschein, got "..tostring(contraAmount))
+  assert(close(sum(ctx.transactions),0),"voucher mix day remains balanced")
+end
+
+-- Same-calendar-day refund nets into one Mix-Gegenbuchung.
+do
+  local day=os.time({year=2026,month=7,day=8,hour=12})
+  local refundDate=os.time({year=2026,month=7,day=8,hour=18})
+  local order={
+    orderCode="303-7777777-7777777",
+    accountNumber="test@example.com",
+    subAccountKind="personal",
+    orderPositions={
+      {purpose="Item A",amount=2000,qty=1},
+      {purpose="Item B",amount=550,qty=1},
+    },
+    orderSum=2550,
+    orderTotal=2550,
+    bookingDate=day,
+    detailsParsed=true,
+    detailsDate=os.time()+86400,
+    returns={[refundDate]={[550]={["Item B"]={}}}},
+  }
+  local ctx={
+    transactions={},
+    accountNumber="test@example.com",
+    divisor=-100,
+    contra="order",
+    now=os.time(),
+  }
+  env.LocalStorage.OrderCache={[order.orderCode]=order}
+  env.appendOrderToRefresh(ctx,order,order.orderCode)
+  local contraCount=0
+  local contraAmount=0
+  for _,transaction in ipairs(ctx.transactions) do
+    if transaction.name=="Amazon Gegenbuchung" then
+      contraCount=contraCount+1
+      contraAmount=transaction.amount
+    end
+  end
+  assert(contraCount==1,
+    "same-day refund must share one Mix-Gegenbuchung with the purchase")
+  assert(close(contraAmount,20),
+    "same-day refund must reduce Gegenbuchung to remaining items, got "..tostring(contraAmount))
+end
+
 print("test_ledger_modes OK")
