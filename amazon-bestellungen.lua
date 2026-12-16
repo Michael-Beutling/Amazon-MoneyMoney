@@ -1245,7 +1245,7 @@ end
 local baseurl='https://www'..const.domain
 
 -- NOTE: version must be a Lua number (no letters).
-WebBanking{version  = 2.16,
+WebBanking{version  = 2.17,
   url         = baseurl,
   services    = const.services,
   description = const.description}
@@ -8095,8 +8095,24 @@ function periodContraCoverageKey(accountNumber)
   return accountNumber
 end
 
-function periodContraCoverageTable(accountNumber)
+local function periodContraCoverageMode(profileOrMode)
+  if type(profileOrMode) == 'table' and type(profileOrMode.mode) == 'string' then
+    return profileOrMode.mode
+  end
+  if type(profileOrMode) == 'string' and profileOrMode ~= '' then
+    return profileOrMode
+  end
+  return nil
+end
+
+--- Coverage is per account and ledgerMode so monthly↔yearly catch-up stays independent.
+--- Legacy flat maps (identity→true) migrate once into monthly.
+function periodContraCoverageTable(accountNumber, profileOrMode)
   if type(LocalStorage) ~= 'table' then
+    return nil
+  end
+  local mode = periodContraCoverageMode(profileOrMode)
+  if mode == nil then
     return nil
   end
   local key = periodContraCoverageKey(accountNumber)
@@ -8106,14 +8122,36 @@ function periodContraCoverageTable(accountNumber)
   if type(LocalStorage.periodContraCovered) ~= 'table' then
     LocalStorage.periodContraCovered = {}
   end
-  if type(LocalStorage.periodContraCovered[key]) ~= 'table' then
-    LocalStorage.periodContraCovered[key] = {}
+  local root = LocalStorage.periodContraCovered[key]
+  if type(root) ~= 'table' then
+    root = {}
+    LocalStorage.periodContraCovered[key] = root
   end
-  return LocalStorage.periodContraCovered[key]
+  local hasModeTables = false
+  local legacyIds = {}
+  for entryKey, entryValue in pairs(root) do
+    if entryValue == true and type(entryKey) == 'string' then
+      legacyIds[entryKey] = true
+    elseif type(entryValue) == 'table' then
+      hasModeTables = true
+    end
+  end
+  if next(legacyIds) ~= nil and not hasModeTables then
+    root.monthly = legacyIds
+    for entryKey, entryValue in pairs(root) do
+      if entryValue == true then
+        root[entryKey] = nil
+      end
+    end
+  end
+  if type(root[mode]) ~= 'table' then
+    root[mode] = {}
+  end
+  return root[mode]
 end
 
-function markPeriodContraIdentitiesCovered(accountNumber, identityHashes)
-  local covered = periodContraCoverageTable(accountNumber)
+function markPeriodContraIdentitiesCovered(accountNumber, identityHashes, profileOrMode)
+  local covered = periodContraCoverageTable(accountNumber, profileOrMode)
   if covered == nil or type(identityHashes) ~= 'table' then
     return
   end
@@ -8124,11 +8162,11 @@ function markPeriodContraIdentitiesCovered(accountNumber, identityHashes)
   end
 end
 
-function isPeriodContraIdentityCovered(accountNumber, identityHash)
+function isPeriodContraIdentityCovered(accountNumber, identityHash, profileOrMode)
   if type(identityHash) ~= 'string' or identityHash == '' then
     return false
   end
-  local covered = periodContraCoverageTable(accountNumber)
+  local covered = periodContraCoverageTable(accountNumber, profileOrMode)
   return covered ~= nil and covered[identityHash] == true
 end
 
@@ -8175,13 +8213,14 @@ function appendPeriodContraTransactions(ctx,profile,isKnownTransactionId)
     if amount~=0 then
       table.insert(ctx.transactions, makePeriodContraTransaction(
         profile,period,amount,transactionIdsByPeriod[period],ctx.now))
-      markPeriodContraIdentitiesCovered(ctx.accountNumber, transactionIdsByPeriod[period])
+      markPeriodContraIdentitiesCovered(
+        ctx.accountNumber, transactionIdsByPeriod[period], profile)
     end
   end
 end
 
 --- Monthly/yearly Sammelbuchungen for already imported snapshot rows.
---- Only rows not yet covered by a prior period contra (LocalStorage.periodContraCovered).
+--- Only rows not yet covered by a prior period contra for this ledgerMode.
 --- Skips Mix Gegenbuchungen so mix→period catch-up still emits Sammelbuchungen.
 function appendMissingPeriodContraTransactions(ctx,profile)
   if type(ctx)~='table' or type(profile)~='table' or profile.contra~='period' then
@@ -8213,7 +8252,7 @@ function appendMissingPeriodContraTransactions(ctx,profile)
             and type(stored.amount)=='number' and stored.amount~=0 then
           local identity=transactionIdentityHash(stored)
           if not skipIdentities[identity]
-              and not isPeriodContraIdentityCovered(ctx.accountNumber, identity) then
+              and not isPeriodContraIdentityCovered(ctx.accountNumber, identity, profile) then
             local key=moneyMoneyTransactionKey(stored)
             if not uniqueByKey[key] then
               uniqueByKey[key]=true
@@ -8238,7 +8277,8 @@ function appendMissingPeriodContraTransactions(ctx,profile)
     if amount~=0 then
       table.insert(ctx.transactions, makePeriodContraTransaction(
         profile,period,amount,transactionIdsByPeriod[period],ctx.now))
-      markPeriodContraIdentitiesCovered(ctx.accountNumber, transactionIdsByPeriod[period])
+      markPeriodContraIdentitiesCovered(
+        ctx.accountNumber, transactionIdsByPeriod[period], profile)
       added=added+1
     end
   end

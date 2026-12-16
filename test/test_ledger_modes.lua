@@ -577,6 +577,51 @@ end
 assertPeriodBackfillAfterMix("monthly","Amazon Monatsausgleich",2)
 assertPeriodBackfillAfterMix("yearly","Amazon Jahresausgleich",1)
 
+-- monthly→yearly must not reuse monthly periodContraCovered identities.
+do
+  local monthlyFirst=refresh("monthly")
+  assert(close(sum(monthlyFirst.transactions),0),"monthly baseline before yearly switch")
+  local known={}
+  for _,transaction in ipairs(monthlyFirst.transactions) do
+    if type(transaction.transactionId)=="string" then
+      known[transaction.transactionId]=true
+    end
+  end
+  local yearlyAfterMonthly=env.RefreshAccount({
+    accountNumber="test@example.com",
+    owner="test@example.com",
+    attributes={ledgerMode="yearly"},
+  },os.time()-7*86400,function(id)
+    if known[id] then return id end
+    return nil
+  end)
+  local yearOffsets=0
+  local other=0
+  for _,transaction in ipairs(yearlyAfterMonthly.transactions) do
+    if transaction.name=="Amazon Jahresausgleich 2026" then
+      yearOffsets=yearOffsets+1
+      assert(close(transaction.amount,39.99),"yearly after monthly amount")
+    else
+      other=other+1
+    end
+  end
+  assert(other==0,"monthly→yearly must not re-emit purchases")
+  assert(yearOffsets==1,"monthly→yearly must emit one Jahresausgleich")
+  local yearlyAgain=env.RefreshAccount({
+    accountNumber="test@example.com",
+    owner="test@example.com",
+    attributes={ledgerMode="yearly"},
+  },os.time()-7*86400,function(id)
+    if known[id] then return id end
+    for _,transaction in ipairs(yearlyAfterMonthly.transactions) do
+      if transaction.transactionId==id then return id end
+    end
+    return nil
+  end)
+  assert(#yearlyAgain.transactions==0,
+    "yearly stay quiet once yearly coverage is recorded")
+end
+
 -- A real purchase titled like Mix-Gegenbuchung must still enter period sums.
 do
   local day=os.time({year=2026,month=4,day=3,hour=12})

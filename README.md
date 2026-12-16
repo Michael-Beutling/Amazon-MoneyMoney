@@ -3,7 +3,7 @@
 Bestellungen von amazon.de als Umsätze in MoneyMoney — und Rechnungs-PDFs
 über *Dokumente abrufen* (Privat und Amazon Business).
 
-Version: **2.16**
+Version: **2.17**
 
 Repository: https://github.com/rosch100/Amazon-MoneyMoney
 
@@ -17,7 +17,7 @@ Dateiname: **`amazon-bestellungen.lua`**. Der Name `amazon-orders.lua` ist durch
 die Erweiterung von Michael Beutling belegt; alle Erweiterungen liegen im selben
 Download-Verzeichnis.
 
-Aus diesem Repository (unsigniert, Version 2.16, Signatur ausstehend):
+Aus diesem Repository (unsigniert, Version 2.17, Signatur ausstehend):
 [amazon-bestellungen.lua](https://raw.githubusercontent.com/rosch100/Amazon-MoneyMoney/master/amazon-bestellungen.lua)
 
 Unter demselben Dateinamen bietet die Website weiterhin die signierte Version
@@ -199,10 +199,10 @@ neuen Ausgleichsbuchungen. Neue Käufe und Erstattungen werden wieder wie bei
 `normal` gebucht. Bereits vorhandene Ausgleichsbuchungen in MoneyMoney bleiben
 stehen; bei Bedarf manuell löschen.
 
-Zwischen `monthly` und `yearly` (beide Richtungen): Alte Sammelbuchungen bleiben
-stehen. Unerwünschte Sammelbuchungen in MoneyMoney löschen, danach `resetCache`
-setzen und die Historie neu einlesen. Sonst bleiben die Umsätze als ausgeglichen
-vermerkt, und es entsteht keine Sammelbuchung der anderen Periode.
+Zwischen `monthly` und `yearly` (beide Richtungen): Der nächste Abruf erzeugt die
+fehlenden Sammelbuchungen der neuen Periode (`resetCache` ist dafür nicht nötig).
+Alte Sammelbuchungen der anderen Periode bleiben in MoneyMoney stehen — unerwünschte
+manuell löschen, sonst stehen Monats- und Jahresausgleiche nebeneinander.
 
 Zwischen `normal` und `inverse`: Betroffene Umsätze in MoneyMoney löschen,
 danach `resetCache` auf einen neuen Wert setzen und das Konto mehrfach
