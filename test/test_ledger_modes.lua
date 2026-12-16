@@ -540,43 +540,45 @@ do
   assert(countPeriodOffsets(ctx3.transactions)==1,"run3 only offsets D")
 end
 
--- mix→monthly must ignore stored Mix-Gegenbuchungen when backfilling Sammelbuchungen.
-do
+-- mix→monthly/yearly must ignore stored Mix-Gegenbuchungen when backfilling.
+local function assertPeriodBackfillAfterMix(mode, namePrefix, expectedOffsets)
   local mixFirst=refresh("mix")
-  assert(close(sum(mixFirst.transactions),0),"mix baseline before monthly switch")
+  assert(close(sum(mixFirst.transactions),0),"mix baseline before "..mode.." switch")
   local known={}
   for _,transaction in ipairs(mixFirst.transactions) do
     if type(transaction.transactionId)=="string" then
       known[transaction.transactionId]=true
     end
   end
-  local monthlyAfterMix=env.RefreshAccount({
+  local afterMix=env.RefreshAccount({
     accountNumber="test@example.com",
     owner="test@example.com",
-    attributes={ledgerMode="monthly"},
+    attributes={ledgerMode=mode},
   },os.time()-7*86400,function(id)
     if known[id] then return id end
     return nil
   end)
-  local monthlyOffsets=0
+  local offsets=0
   local other=0
-  for _,transaction in ipairs(monthlyAfterMix.transactions) do
-    if transaction.name:find("Amazon Monatsausgleich",1,true)==1 then
-      monthlyOffsets=monthlyOffsets+1
-      assert(transaction.amount>0,"monthly backfill after mix must credit the purchases")
+  for _,transaction in ipairs(afterMix.transactions) do
+    if transaction.name:find(namePrefix,1,true)==1 then
+      offsets=offsets+1
+      assert(transaction.amount>0,mode.." backfill after mix must credit the purchases")
     else
       other=other+1
     end
   end
-  assert(other==0,"mix→monthly must not re-emit purchases or Mix-Gegenbuchungen")
-  assert(monthlyOffsets==2,"mix→monthly must emit one Sammelbuchung per unbalanced month")
-  assert(close(sum(monthlyAfterMix.transactions),39.99),
-    "mix→monthly backfill must balance the underlying purchases")
+  assert(other==0,"mix→"..mode.." must not re-emit purchases or Mix-Gegenbuchungen")
+  assert(offsets==expectedOffsets,
+    "mix→"..mode.." must emit "..tostring(expectedOffsets).." Sammelbuchung(en)")
+  assert(close(sum(afterMix.transactions),39.99),
+    "mix→"..mode.." backfill must balance the underlying purchases")
 end
+assertPeriodBackfillAfterMix("monthly","Amazon Monatsausgleich",2)
+assertPeriodBackfillAfterMix("yearly","Amazon Jahresausgleich",1)
 
--- Mix Gegenbuchung groups by calendar day (positions use bookingDate+1, extras bookingDate).
-do
-  local day=os.time({year=2026,month=6,day=15,hour=12})
+-- Mix Gegenbuchung groups by calendar day (items and summary extras share bookingDate+1).
+local function assertMixVoucherContra(bookingDate, label)
   local order={
     orderCode="303-8888888-8888888",
     accountNumber="test@example.com",
@@ -584,7 +586,7 @@ do
     orderPositions={{purpose="Item X",amount=3000,qty=1}},
     orderSum=3000,
     orderTotal=2500,
-    bookingDate=day,
+    bookingDate=bookingDate,
     detailsParsed=true,
     detailsDate=os.time()+86400,
     summaryExtras={{name="Gutschein eingelöst",amount=-500}},
@@ -606,12 +608,15 @@ do
       contraAmount=contraAmount+transaction.amount
     end
   end
-  assert(contraCount==1,
-    "mix must emit one Gegenbuchung per calendar day when voucher shares the day")
+  assert(contraCount==1,label..": one Gegenbuchung for item+Gutschein")
   assert(close(contraAmount,25),
-    "mix Gegenbuchung must net item and Gutschein, got "..tostring(contraAmount))
-  assert(close(sum(ctx.transactions),0),"voucher mix day remains balanced")
+    label..": Gegenbuchung must net to 25, got "..tostring(contraAmount))
+  assert(close(sum(ctx.transactions),0),label..": mix day remains balanced")
 end
+assertMixVoucherContra(os.time({year=2026,month=6,day=15,hour=12}),"noon voucher")
+-- 23:59:59 +1 crosses midnight; extras must still net with positions.
+assertMixVoucherContra(os.time({year=2026,month=6,day=15,hour=23,min=59,sec=59}),
+  "late-evening voucher")
 
 -- Same-calendar-day refund nets into one Mix-Gegenbuchung.
 do

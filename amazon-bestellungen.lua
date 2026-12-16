@@ -2697,6 +2697,8 @@ function emitPurchaseLines(ctx, order, orderCode)
   end
   if compact == nil then
     local extras, leftover=resolvedSummaryExtras(order)
+    -- Match item positions (bookingDate+1) so Mix nets extras on the same calendar day.
+    local purchaseBookingDate=order.bookingDate+1
     for _,extra in ipairs(extras) do
       if extra.amount ~= 0 then
         table.insert(ctx.transactions, makeAccountTransaction(
@@ -2704,7 +2706,7 @@ function emitPurchaseLines(ctx, order, orderCode)
           orderCode,
           extra.name,
           extra.amount/ctx.divisor,
-          order.bookingDate
+          purchaseBookingDate
         ))
         didEmit=true
       end
@@ -2716,7 +2718,7 @@ function emitPurchaseLines(ctx, order, orderCode)
         orderCode,
         const.stornoText,
         leftover/ctx.divisor,
-        order.bookingDate
+        purchaseBookingDate
       ))
       didEmit=true
     end
@@ -7954,8 +7956,7 @@ function countStoredOrderContraTransactions(order, accountNumber, orderCode, req
   return contraIndex
 end
 
---- Calendar day for mix Gegenbuchungen (README: pro Buchungstag).
---- Positions use bookingDate+1 while summary extras use bookingDate; both must net.
+-- Mix Gegenbuchungen net by calendar day (README: pro Buchungstag).
 function mixContraCalendarDay(bookingDate)
   if type(bookingDate)~='number' then
     return nil
@@ -7972,9 +7973,6 @@ function addBookingDateAmount(sums, dates, bookingDate, amount)
     return
   end
   local day=mixContraCalendarDay(bookingDate)
-  if day==nil then
-    return
-  end
   if sums[day]==nil then
     sums[day]=0
     dates[#dates+1]=day
@@ -8190,7 +8188,7 @@ end
 
 --- Monthly/yearly Sammelbuchungen for already imported snapshot rows.
 --- Only rows not yet covered by a prior period contra (LocalStorage.periodContraCovered).
---- Mix Gegenbuchungen are ignored so a switch from mix still yields period offsets.
+--- Skips Mix Gegenbuchungen so mix→period catch-up still emits Sammelbuchungen.
 function appendMissingPeriodContraTransactions(ctx,profile)
   if type(ctx)~='table' or type(profile)~='table' or profile.contra~='period' then
     return 0
