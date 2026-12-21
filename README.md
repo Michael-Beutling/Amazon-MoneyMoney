@@ -3,7 +3,7 @@
 Bestellungen von amazon.de als Umsätze in MoneyMoney — und Rechnungs-PDFs
 über *Dokumente abrufen* (Privat und Amazon Business).
 
-Version: **2.17**
+Version: **2.18**
 
 Repository: https://github.com/rosch100/Amazon-MoneyMoney
 
@@ -17,11 +17,11 @@ Dateiname: **`amazon-bestellungen.lua`**. Der Name `amazon-orders.lua` ist durch
 die Erweiterung von Michael Beutling belegt; alle Erweiterungen liegen im selben
 Download-Verzeichnis.
 
-Aus diesem Repository (unsigniert, Version 2.17, Signatur ausstehend):
+Aus diesem Repository (unsigniert, Version 2.18, Signatur ausstehend):
 [amazon-bestellungen.lua](https://raw.githubusercontent.com/rosch100/Amazon-MoneyMoney/master/amazon-bestellungen.lua)
 
 Unter demselben Dateinamen bietet die Website weiterhin die signierte Version
-**2.04** an.
+**2.09** an.
 
 Datei nach
 `~/Library/Containers/com.moneymoney-app.retail/Data/Library/Application Support/MoneyMoney/Extensions`

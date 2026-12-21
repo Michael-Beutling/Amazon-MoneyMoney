@@ -1,6 +1,6 @@
-# Amazon Bestellungen 2.18 beta
+# Amazon Bestellungen 2.18
 
-Unsignierte Testversion: Mix-Nachlauf nach Periodenmodus.
+Unsignierte aktuelle Version: Mix-Nachlauf nach Periodenmodus.
 
 ## Änderungen
 
