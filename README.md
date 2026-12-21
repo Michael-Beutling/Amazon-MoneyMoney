@@ -63,7 +63,7 @@ anlegen; sie werden nicht mehr aktualisiert.
 
 Wenn Benutzername und Passwort an der Bot-Prüfung scheitern, die Browser-Session
 übernehmen (wie im
-[Hub — Cookie-Import](https://github.com/rosch100/moneymoney-extensions#cookie-import-beta-extensions)):
+[Hub — Cookie-Import](https://github.com/rosch100/moneymoney-extensions#cookie-import)):
 
 1. Im Browser bei [amazon.de](https://www.amazon.de) anmelden (Bot-Prüfung und
    Zwei-Faktor-Anmeldung erledigen).
