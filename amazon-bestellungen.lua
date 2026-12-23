@@ -1283,7 +1283,7 @@ end
 local baseurl='https://www'..const.domain
 
 -- NOTE: version must be a Lua number (no letters).
-WebBanking{version  = 2.18,
+WebBanking{version  = 2.19,
   url         = baseurl,
   services    = const.services,
   description = const.description}
@@ -1679,7 +1679,18 @@ function connectShopWithCheck(method, url, postContent, postContentType, headers
   local html=parseAmazonHtml(content, charset)
   local xpform='//form[@name="signIn"]'
   if html == nil or html:xpath(xpform):attr("name") == '' then
-    return html
+    -- Erzwungener Neu-Login kann auf der Passkey-Seite landen: ohne Passwort
+    -- im Hintergrund (Cookie-only) nicht weiter, sonst zum Passwort wechseln.
+    local passkeyPage, passwordLink=amazonPasskeyPasswordLink(html)
+    if html == nil or not passkeyPage or passwordLink == nil
+        or type(secPassword) ~= 'string' or secPassword == '' then
+      return html
+    end
+    print("Forced re-login: Passkey-Seite, Wechsel zur Passwort-Anmeldung")
+    html=connectShop("GET", absoluteAmazonUrl(passwordLink))
+    if html == nil or html:xpath(xpform):attr("name") == '' then
+      return html
+    end
   end
   removeWebCacheLastItem()
   print("Forced log out detect, enter username/password")
@@ -9283,17 +9294,22 @@ function amazonAuthAlertText(htmlNode)
   if htmlNode == nil then
     return ''
   end
-  -- Versteckte Boxen (aok-hidden an sich oder einem Vorfahren) zeigt Amazon nicht an.
+  -- Versteckte Boxen zeigt Amazon nicht an: aok-hidden oder display:none
+  -- an der Box selbst oder einem Vorfahren.
   local raw=htmlNode:xpath('//div[@id="auth-error-message-box"]'
-    ..'[not(ancestor-or-self::*[contains(concat(" ",normalize-space(@class)," ")," aok-hidden ")])]'):text()
+    ..'[not(ancestor-or-self::*[contains(concat(" ",normalize-space(@class)," ")," aok-hidden ")'
+    ..' or contains(translate(@style," ",""),"display:none")])]'):text()
   local collapsed=raw:gsub("%s+", " "):gsub("^ ", ""):gsub(" $", "")
   return collapsed
 end
 
---- Passkey-Schritt (/ax/claim/auth, form#unified-passkey-form). Liefert, ob die Seite
--- angezeigt wird, und den Link zur Passwort-Anmeldung (nil, wenn er fehlt).
+--- Passkey-Schritt (/ax/claim/auth, form#unified-passkey-form ohne signIn-Formular).
+-- Liefert, ob die Seite angezeigt wird, und den Link zur Passwort-Anmeldung
+-- (nil, wenn er fehlt). Steht ein signIn-Formular auf der Seite, ist die
+-- Passwort-Anmeldung direkt möglich; dies ist dann kein Passkey-Schritt.
 function amazonPasskeyPasswordLink(htmlNode)
-  if htmlNode == nil or htmlNode:xpath('//form[@id="unified-passkey-form"]'):length() == 0 then
+  if htmlNode == nil or htmlNode:xpath('//form[@id="unified-passkey-form"]'):length() == 0
+      or isAmazonPasswordSignInPage(htmlNode) then
     return false, nil
   end
   local href=htmlNode:xpath('//a[contains(@href,"selectedChallengeType=password")]'):attr('href')
@@ -9479,6 +9495,8 @@ function loginSteps (protocol, bankCode, step, credentials, interactive)
         message="Amazon: Passkey-Seite erscheint erneut, Anmeldung mit Passwort nicht möglich"
       elseif passwordLink == nil then
         message="Amazon: Passkey-Seite ohne Passwort-Link, Anmeldung mit Passwort nicht möglich"
+      elseif type(secPassword) ~= 'string' or secPassword == '' then
+        message="Amazon: Passkey-Seite erreicht, aber kein Passwort hinterlegt"
       end
       if message ~= nil then
         MM.printStatus(message)

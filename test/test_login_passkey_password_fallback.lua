@@ -129,4 +129,93 @@ do
   assert(passwordGets(gets) == 1, "password link must be opened only once, got " .. passwordGets(gets))
 end
 
+-- 6) Auch display:none (mit und ohne Leerzeichen) versteckt die Fehlerbox.
+do
+  local env = newLogin({})
+  local byAncestor = mm.HTML([[<html><body><div style="display: none">]]
+    .. [[<div id="auth-error-message-box">STYLE-FEHLER</div></div></body></html>]])
+  assert(env.amazonAuthAlertText(byAncestor) == "",
+    "display:none on ancestor must not count as alert")
+  local bySelf = mm.HTML([[<html><body><div id="auth-error-message-box" style="display:none">FEHLER</div></body></html>]])
+  assert(env.amazonAuthAlertText(bySelf) == "",
+    "display:none on the box itself must not count as alert")
+end
+
+-- 7) Passwortseite mit restlichem Passkey-Formular: signIn-Formular hat Vorrang,
+-- der Passwort-Link wird nicht geöffnet und der Login läuft direkt weiter.
+do
+  local pwWithPasskeyForm = "<html><body>" .. hiddenErrorBox
+    .. [[<form id="unified-passkey-form" method="post" action="/ax/claim/auth"></form>]]
+    .. [[<form name="signIn" method="post" action="https://www.amazon.de/ap/signin">]]
+    .. [[<input type="hidden" name="appAction" value="SIGNIN_PASSWORD_ASSERT"/>]]
+    .. [[<input type="password" id="ap_password" name="password" value=""/></form>]]
+    .. passwordLink .. "</body></html>"
+  local env, gets = newLogin({ mm.HTML(pwWithPasskeyForm), mm.HTML(loggedInHtml) })
+  local isPasskey = env.amazonPasskeyPasswordLink(mm.HTML(pwWithPasskeyForm))
+  assert(not isPasskey, "page with signIn form must not count as passkey page")
+  local res = login(env)
+  assert(res == nil, "login via present signIn form expected, got: " .. tostring(res))
+  assert(passwordGets(gets) == 0, "password link must not be opened when signIn form is present")
+end
+
+-- 8) Passkey-Seite ohne hinterlegtes Passwort: klare Meldung, kein GET des Links.
+do
+  local env, gets = newLogin({ mm.HTML(passkeyHtml(true)) })
+  local res = env.InitializeSession2(env.ProtocolWebBanking, "Amazon", 1,
+    { "user@example.com", "" }, true)
+  assert(type(res) == "string" and res:find("kein Passwort", 1, true),
+    "clear message about missing password expected, got: " .. tostring(res))
+  assert(passwordGets(gets) == 0, "password link must not be opened without a password")
+end
+
+-- 9) Erzwungener Neu-Login (connectShopWithCheck) landet auf der Passkey-Seite:
+-- Wechsel zur Passwort-Seite und Anmeldung wie im Login.
+do
+  local env = mm.loadPlugin("amazon-bestellungen.lua", { loginCounter = 0 })
+  env.MM = setmetatable({ printStatus = function() end }, { __index = env.MM })
+  env.print = function() end
+  env.HTML = mm.HTML
+  env.rememberShopCredentials("user@example.com", "secret-pw")
+  local detailsCalls = 0
+  env.connectShopRaw = function(_, url)
+    if tostring(url):find("selectedChallengeType=password", 1, true) then
+      return pwHtml, "utf-8"
+    end
+    detailsCalls = detailsCalls + 1
+    if detailsCalls == 1 then
+      return passkeyHtml(true), "utf-8"
+    end
+    return loggedInHtml, "utf-8"
+  end
+  local submits = 0
+  env.connectShopForm = function(form)
+    form:submit()
+    submits = submits + 1
+    return mm.HTML(loggedInHtml)
+  end
+  local page = env.connectShopWithCheck("GET",
+    "https://www.amazon.de/gp/your-account/order-details?orderID=1")
+  assert(page ~= nil and page:xpath('//span[@class="nav-shortened-name"]'):text() == "Ada",
+    "forced re-login via password page expected")
+  assert(submits == 1, "password form must be submitted once, got " .. submits)
+end
+
+-- 10) Erzwungener Neu-Login ohne Passwort (Cookie-only): Passkey-Seite unverändert zurück.
+do
+  local env = mm.loadPlugin("amazon-bestellungen.lua", { loginCounter = 0 })
+  env.MM = setmetatable({ printStatus = function() end }, { __index = env.MM })
+  env.print = function() end
+  env.HTML = mm.HTML
+  env.connectShopRaw = function()
+    return passkeyHtml(true), "utf-8"
+  end
+  env.connectShopForm = function()
+    error("must not submit any form in cookie-only session")
+  end
+  local page = env.connectShopWithCheck("GET",
+    "https://www.amazon.de/gp/your-account/order-details?orderID=1")
+  assert(page ~= nil and page:xpath('//form[@id="unified-passkey-form"]'):length() == 1,
+    "cookie-only session must return the passkey page unchanged")
+end
+
 print("test_login_passkey_password_fallback OK")
