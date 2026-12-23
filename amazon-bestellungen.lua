@@ -1155,12 +1155,18 @@ function orderDetailsCompleteForEmit(order, now, accountNumber)
 end
 
 --- @function registerRefundTransaction
--- Stores refundTransactions[bookingDate][amount].
-function registerRefundTransaction(order, bookingDate, amount)
+-- Stores refundTransactions[bookingDate][amount]. bookingText is the SSOT
+-- booking text for the refund (product titles), captured here at parse time
+-- from the same position purposes the purchase lines emit; the emit path
+-- reuses it instead of re-deriving the text at booking time.
+function registerRefundTransaction(order, bookingDate, amount, bookingText)
   if type(order) ~= 'table' or type(bookingDate) ~= 'number' or type(amount) ~= 'number' then
     return
   end
-  makeBranch(order, {'refundTransactions', bookingDate, amount})
+  local leaf=makeBranch(order, {'refundTransactions', bookingDate, amount})
+  if type(bookingText) == 'string' and bookingText ~= '' then
+    leaf.bookingText=bookingText
+  end
 end
 
 function forEachRefundLeaf(order, fn)
@@ -1171,7 +1177,7 @@ function forEachRefundLeaf(order, fn)
     if type(byAmount) == 'table' then
       for amount,leaf in pairs(byAmount) do
         if type(leaf) == 'table' then
-          fn(leaf, bookingDate, amount)
+          fn(leaf, bookingDate, amount, leaf.bookingText, false)
         end
       end
     end
@@ -1188,7 +1194,7 @@ function forEachReturnLeaf(order, fn)
         if type(byPurpose) == 'table' then
           for purpose,leaf in pairs(byPurpose) do
             if type(leaf) == 'table' then
-              fn(leaf, bookingDate, amount, purpose)
+              fn(leaf, bookingDate, amount, purpose, true)
             end
           end
         end
@@ -1197,7 +1203,9 @@ function forEachReturnLeaf(order, fn)
   end
 end
 
---- Refund and return leaves share the same emit/migrate shape; purpose is nil for refunds.
+--- Refund and return leaves share the same emit/migrate shape. The purpose
+-- argument carries the stored refund bookingText (nil on legacy leaves) for
+-- refunds and the return purpose key for returns; isReturn distinguishes them.
 function forEachAdjustmentLeaf(order, fn)
   if type(order) ~= 'table' or type(fn) ~= 'function' then
     return
@@ -2602,8 +2610,13 @@ function refundTransactionPurpose(order)
   return table.concat(titles, ", ")
 end
 
---- Refunds carry the purchase booking text (product title), not the order code.
-function refundTransactionName(order, orderCode)
+--- Refunds carry the purchase booking text (product title), not the order
+-- code: the bookingText stored on the leaf at registration wins; legacy
+-- leaves without stored text fall back to the current positions.
+function refundTransactionName(order, orderCode, bookingText)
+  if type(bookingText) == 'string' and bookingText ~= '' then
+    return bookingText
+  end
   local purpose=refundTransactionPurpose(order)
   if purpose then
     return purpose
@@ -2611,11 +2624,11 @@ function refundTransactionName(order, orderCode)
   return const.refundTransaction..orderCode
 end
 
-function adjustmentNameForLeaf(order, purpose, orderCode)
-  if purpose then
+function adjustmentNameForLeaf(order, purpose, orderCode, isReturn)
+  if isReturn then
     return adjustmentTransactionName(purpose, orderCode)
   end
-  return refundTransactionName(order, orderCode)
+  return refundTransactionName(order, orderCode, purpose)
 end
 
 function markPartialReturnAdjustmentsOmitted(order, accountNumber)
@@ -2629,7 +2642,7 @@ function emitPartialReturnExcessRefunds(ctx, order, orderCode, report, excessRef
   if remaining == nil or remaining <= 0 then
     return
   end
-  forEachAdjustmentLeaf(order, function(leaf, bookingDate, amount, purpose)
+  forEachAdjustmentLeaf(order, function(leaf, bookingDate, amount, purpose, isReturn)
     if remaining <= 0 then
       return
     end
@@ -2644,7 +2657,7 @@ function emitPartialReturnExcessRefunds(ctx, order, orderCode, report, excessRef
     if emitAmount <= 0 then
       return
     end
-    local name=adjustmentNameForLeaf(order, purpose, orderCode)
+    local name=adjustmentNameForLeaf(order, purpose, orderCode, isReturn)
     emitAdjustmentLeaf(ctx, order, orderCode, leaf, bookingDate, emitAmount, name)
     remaining=remaining-emitAmount
   end)
@@ -2678,9 +2691,9 @@ function emitOrderAdjustments(ctx, order, orderCode, report)
     markPartialReturnAdjustmentsOmitted(order, ctx.accountNumber)
     return
   end
-  forEachAdjustmentLeaf(order, function(leaf, bookingDate, amount, purpose)
+  forEachAdjustmentLeaf(order, function(leaf, bookingDate, amount, purpose, isReturn)
     emitAdjustmentLeaf(
-      ctx, order, orderCode, leaf, bookingDate, amount, adjustmentNameForLeaf(order, purpose, orderCode))
+      ctx, order, orderCode, leaf, bookingDate, amount, adjustmentNameForLeaf(order, purpose, orderCode, isReturn))
   end)
 end
 
@@ -3664,7 +3677,7 @@ function inferReturnRefundFromDetails(orderDetails, order, bookingDate)
     if credit == invalidPrice or credit <= 0 or credit >= returned then
       return
     end
-    registerRefundTransaction(order, bookingDate, returned-credit)
+    registerRefundTransaction(order, bookingDate, returned-credit, refundTransactionPurpose(order))
   end)
 end
 
@@ -3699,7 +3712,7 @@ end
 function registerExplicitRefundTransaction(order, bookingDate, amount)
   local bookedAmount=grossUpRefundToGross(order, amount)
   if bookedAmount == amount then
-    registerRefundTransaction(order, bookingDate, amount)
+    registerRefundTransaction(order, bookingDate, amount, refundTransactionPurpose(order))
     return
   end
   local alreadyBooked, staleAmounts=staleNetPredecessors(order, bookingDate, bookedAmount)
@@ -3710,7 +3723,7 @@ function registerExplicitRefundTransaction(order, bookingDate, amount)
   for _,staleAmount in ipairs(staleAmounts) do
     byAmount[staleAmount]=nil
   end
-  registerRefundTransaction(order, bookingDate, bookedAmount)
+  registerRefundTransaction(order, bookingDate, bookedAmount, refundTransactionPurpose(order))
 end
 
 --- @function getRefundFromDetails

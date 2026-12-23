@@ -265,4 +265,29 @@ do
       .. tostring(env.adjustmentCreditCents(order)))
 end
 
+print("== refund leaf stores the booking text at registration (SSOT) ==")
+do
+  local items, rows = emosHtml()
+  local order = parseOrder("303-7172429-9548350", items, rows)
+  local leaf
+  for _, byAmount in pairs(order.refundTransactions or {}) do
+    for _, candidate in pairs(byAmount) do leaf = candidate end
+  end
+  assert(leaf ~= nil and leaf.bookingText == EMOS_TITLE,
+    "refund leaf must carry the returned item title, got " .. tostring(leaf and leaf.bookingText))
+end
+
+print("== stored refund text wins over later position title changes ==")
+do
+  local items, rows = emosHtml()
+  local order = parseOrder("303-7172429-9548350", items, rows)
+  order.returnedPositions[1].purpose = "Changed title"
+  setKeepStorno(true)
+  local txs = emitOrder(order)
+  setKeepStorno(false)
+  local refund = findTx(txs, EMOS_TITLE, true)
+  assert(refund ~= nil and math.abs(refund.amount - 15.09) < 0.001,
+    "refund keeps the booking text stored at registration, got " .. names(txs))
+end
+
 print("test_refund_vat_and_text OK")

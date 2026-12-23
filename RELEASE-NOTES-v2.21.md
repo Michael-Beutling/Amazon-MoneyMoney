@@ -20,8 +20,10 @@ und mit dem Produkttext gebucht.
   hochgerechnete Betrag keine bekannte Bruttosumme centgenau trifft.
 - Gutschrift-Text: Erstattungen zeigen jetzt denselben Buchungstext wie
   der Kauf (Produkttitel der zurückgegebenen Artikel), statt „Erstattung
-  für Bestellung …“ mit der Bestellnummer. Die Bestellnummer bleibt in
-  der Referenz der Buchung erhalten. Nur wenn sich die zurückgegebenen
+  für Bestellung …“ mit der Bestellnummer. Der Text wird bei der
+  Auswertung der Bestellseite mit der Gutschrift gespeichert und von
+  dort gebucht, sodass Kauf und Gutschrift denselben Text tragen. Die
+  Bestellnummer bleibt in der Referenz der Buchung erhalten. Nur wenn sich die zurückgegebenen
   Artikel nicht zuordnen lassen (mehrere Artikel ohne Rückgabekennzeichen),
   bleibt es bei der bisherigen Bezeichnung mit Bestellnummer.
 
