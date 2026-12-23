@@ -1291,7 +1291,7 @@ end
 local baseurl='https://www'..const.domain
 
 -- NOTE: version must be a Lua number (no letters).
-WebBanking{version  = 2.24,
+WebBanking{version  = 2.25,
   url         = baseurl,
   services    = const.services,
   description = const.description}
@@ -2490,11 +2490,12 @@ function orderDetailsHasReturnActivity(orderDetails)
   ):length() > 0 then
     return true
   end
-  if orderDetails:xpath('.//*[contains(.,"Rücksendung") or contains(.,"Erstattung")]'):length() > 0 then
+  if orderDetails:xpath('.//*[contains(.,"Rücksendung") or contains(.,"Erstattung")'
+      .. ' or contains(.,"erstattung")]'):length() > 0 then
     return true
   end
   if orderDetails:xpath(
-    './/div[contains(@class,"od-line-item-row")][.//*[contains(@class,"od-line-item-row-label")][contains(.,"Erstattung")]]'
+    './/div[contains(@class,"od-line-item-row")][.//*[contains(@class,"od-line-item-row-label")][contains(.,"Erstattung") or contains(.,"erstattung")]]'
   ):length() > 0 then
     return true
   end
@@ -3047,7 +3048,7 @@ function summaryLabelKind(name)
   if name == '' then
     return 'skip'
   end
-  if name:find('Erstattung') then
+  if name:lower():find('erstattung',1,true) then
     return 'skip'
   end
   if name:find('Gesamtsumme') or name:find('Grand Total') then
@@ -3298,7 +3299,7 @@ function orderDetailsHasExplicitRefundRow(orderDetails)
   local found=false
   orderDetails:xpath('.//div[contains(@class,"od-line-item-row")][.//*[contains(@class,"od-line-item-row-label")]]'):each(function(index,row)
     local label=row:xpath('.//*[contains(@class,"od-line-item-row-label")]'):text()
-    if label:find("Erstattung") then
+    if label:lower():find("erstattung",1,true) then
       found=true
     end
   end)
@@ -3587,8 +3588,12 @@ function getTotalsFromDetails(orderDetails)
   orderDetails:xpath('.//div[contains(@class,"od-line-item-row")]'):each(function(index,row)
     local label=row:xpath('.//*[contains(@class,"od-line-item-row-label")]'):text()
     local value=getPrice(row:xpath('.//*[contains(@class,"od-line-item-row-content")]'):text())
-    if value ~= invalidPrice and not label:find("Erstattung") then
-      if label:find("Gesamtsumme") or label:find("Grand Total") then
+    if value ~= invalidPrice and not label:lower():find("erstattung",1,true) then
+      -- Digital pages label the gross total "Gesamtbetrag für diese
+      -- Bestellung"; match it without the umlaut so page encoding cannot
+      -- break the anchor ("Gesamtbetrag vor Steuern" stays excluded).
+      if label:find("Gesamtsumme") or label:find("Grand Total")
+          or (label:find("Gesamtbetrag f",1,true) and label:find("diese Bestellung",1,true)) then
         labelTotal=value
       end
       if row:xpath('.//*[contains(@class,"a-text-bold")]'):length() > 0 then
@@ -3801,7 +3806,7 @@ function getRefundFromDetails(orderDetails,order)
   end
   orderDetails:xpath('.//div[contains(@class,"od-line-item-row")][.//*[contains(@class,"od-line-item-row-label")]]'):each(function(index,row)
     local label=row:xpath('.//*[contains(@class,"od-line-item-row-label")]'):text()
-    if label:find("Erstattung") then
+    if label:lower():find("erstattung",1,true) then
       local amount=getPrice(row:xpath('.//*[contains(@class,"od-line-item-row-content")]'):text())
       if amount ~= invalidPrice and amount > 0 then
         order.explicitRefundRow=true
