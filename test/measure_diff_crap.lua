@@ -89,6 +89,14 @@ local targets = {
   "mixContraCalendarDay",
   "isMixContraTransaction",
   "addBookingDateAmount",
+  "positionTitles",
+  "refundTransactionPurpose",
+  "refundTransactionName",
+  "adjustmentNameForLeaf",
+  "grossUpRefundToGross",
+  "staleNetPredecessors",
+  "registerExplicitRefundTransaction",
+  "getRefundFromDetails",
 }
 
 local function extractFunction(name)

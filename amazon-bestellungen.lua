@@ -1283,7 +1283,7 @@ end
 local baseurl='https://www'..const.domain
 
 -- NOTE: version must be a Lua number (no letters).
-WebBanking{version  = 2.20,
+WebBanking{version  = 2.21,
   url         = baseurl,
   services    = const.services,
   description = const.description}
@@ -2572,6 +2572,52 @@ function adjustmentTransactionName(purpose, orderCode)
   return const.refundTransaction..orderCode
 end
 
+--- Non-empty product titles of a position list, in list order.
+function positionTitles(positions)
+  local titles={}
+  if type(positions) == 'table' then
+    for _,position in ipairs(positions) do
+      if type(position.purpose) == 'string' and position.purpose ~= '' then
+        table.insert(titles, position.purpose)
+      end
+    end
+  end
+  return titles
+end
+
+--- Product titles a refund leaf belongs to: the returned items, or the single
+-- position when the return link classified no item as returned. nil when the
+-- titles are not identifiable (multi-item order without returned positions).
+function refundTransactionPurpose(order)
+  local titles=positionTitles(order and order.returnedPositions)
+  if #titles == 0 and type(order) == 'table' then
+    local all=positionTitles(order.orderPositions)
+    if #all == 1 then
+      titles=all
+    end
+  end
+  if #titles == 0 then
+    return nil
+  end
+  return table.concat(titles, ", ")
+end
+
+--- Refunds carry the purchase booking text (product title), not the order code.
+function refundTransactionName(order, orderCode)
+  local purpose=refundTransactionPurpose(order)
+  if purpose then
+    return purpose
+  end
+  return const.refundTransaction..orderCode
+end
+
+function adjustmentNameForLeaf(order, purpose, orderCode)
+  if purpose then
+    return adjustmentTransactionName(purpose, orderCode)
+  end
+  return refundTransactionName(order, orderCode)
+end
+
 function markPartialReturnAdjustmentsOmitted(order, accountNumber)
   forEachAdjustmentLeaf(order, function(leaf)
     markOrderEmittedForAccount(leaf, accountNumber)
@@ -2598,7 +2644,7 @@ function emitPartialReturnExcessRefunds(ctx, order, orderCode, report, excessRef
     if emitAmount <= 0 then
       return
     end
-    local name=adjustmentTransactionName(purpose, orderCode)
+    local name=adjustmentNameForLeaf(order, purpose, orderCode)
     emitAdjustmentLeaf(ctx, order, orderCode, leaf, bookingDate, emitAmount, name)
     remaining=remaining-emitAmount
   end)
@@ -2634,7 +2680,7 @@ function emitOrderAdjustments(ctx, order, orderCode, report)
   end
   forEachAdjustmentLeaf(order, function(leaf, bookingDate, amount, purpose)
     emitAdjustmentLeaf(
-      ctx, order, orderCode, leaf, bookingDate, amount, adjustmentTransactionName(purpose, orderCode))
+      ctx, order, orderCode, leaf, bookingDate, amount, adjustmentNameForLeaf(order, purpose, orderCode))
   end)
 end
 
@@ -3385,6 +3431,31 @@ function grossUpShippingToTotal(extras, leftover)
   return leftover
 end
 
+--- @function grossUpRefundToGross
+-- On business pages the "Summe der Erstattung" row is net while item prices
+-- and the order total are gross (303-7172429-9548350: 12,68 net vs. 15,09
+-- gross). Gross the refund up only when a statutory VAT rate reproduces a
+-- known gross reference (returned goods or billed total) to the cent (±1 ct),
+-- mirroring grossUpShippingToTotal. A refund row already equal to the
+-- returned gross is taken unchanged, even when its grossed-up value would
+-- coincidentally match the billed total of a multi-item order.
+function grossUpRefundToGross(order, amountCents)
+  local amount=tonumber(amountCents)
+  if amount == nil or amount <= 0 or amount == effectiveReturnedCents(order) then
+    return amountCents
+  end
+  local references={effectiveReturnedCents(order), billedOrderCents(order)}
+  for _,percent in ipairs(statutoryVatPercents) do
+    local grossed=math.floor((amount*(100+percent)+50)/100)
+    for _,reference in ipairs(references) do
+      if reference > 0 and math.abs(grossed-reference) <= 1 then
+        return grossed
+      end
+    end
+  end
+  return amountCents
+end
+
 --- @function resolvedSummaryExtras
 -- Named extras (shipping, coupon, …) in cents, plus the leftover that no row explains.
 -- Net shipping is grossed up to the order total when the difference proves its VAT.
@@ -3597,6 +3668,51 @@ function inferReturnRefundFromDetails(orderDetails, order, bookingDate)
   end)
 end
 
+--- Net refund leaves at bookingDate that gross up to bookedAmount: returns
+-- alreadyBooked (any leaf was emitted to MoneyMoney) plus the unbooked stale
+-- amounts. A booked net refund must stay untouched until a cache reset
+-- reimport; registering the gross amount next to it would duplicate the credit.
+function staleNetPredecessors(order, bookingDate, bookedAmount)
+  local byAmount=order.refundTransactions and order.refundTransactions[bookingDate]
+  if type(byAmount) ~= 'table' then
+    return false, {}
+  end
+  local alreadyBooked=false
+  local staleAmounts={}
+  for existingAmount,leaf in pairs(byAmount) do
+    if existingAmount ~= bookedAmount
+        and grossUpRefundToGross(order, existingAmount) == bookedAmount then
+      if type(leaf) == 'table' and type(leaf.emittedAccounts) == 'table'
+          and next(leaf.emittedAccounts) ~= nil then
+        alreadyBooked=true
+      else
+        table.insert(staleAmounts, existingAmount)
+      end
+    end
+  end
+  return alreadyBooked, staleAmounts
+end
+
+--- Register an explicit "Summe der Erstattung" amount, grossed up when the
+-- row is net (see grossUpRefundToGross). Unbooked net predecessor leaves from
+-- before the gross-up are replaced; booked ones block the gross registration.
+function registerExplicitRefundTransaction(order, bookingDate, amount)
+  local bookedAmount=grossUpRefundToGross(order, amount)
+  if bookedAmount == amount then
+    registerRefundTransaction(order, bookingDate, amount)
+    return
+  end
+  local alreadyBooked, staleAmounts=staleNetPredecessors(order, bookingDate, bookedAmount)
+  if alreadyBooked then
+    return
+  end
+  local byAmount=order.refundTransactions and order.refundTransactions[bookingDate]
+  for _,staleAmount in ipairs(staleAmounts) do
+    byAmount[staleAmount]=nil
+  end
+  registerRefundTransaction(order, bookingDate, bookedAmount)
+end
+
 --- @function getRefundFromDetails
 -- 2024+ layout: a refunded/returned order keeps all items in the order summary
 -- and adds a "Summe der Erstattung" row with the refunded amount. There is no
@@ -3614,7 +3730,7 @@ function getRefundFromDetails(orderDetails,order)
       local amount=getPrice(row:xpath('.//*[contains(@class,"od-line-item-row-content")]'):text())
       if amount ~= invalidPrice and amount > 0 then
         order.explicitRefundRow=true
-        registerRefundTransaction(order, bookingDate, amount)
+        registerExplicitRefundTransaction(order, bookingDate, amount)
         --debugBuffer.print("refund",order.orderCode,amount)
       end
     end

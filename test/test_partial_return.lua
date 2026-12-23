@@ -7,7 +7,6 @@ local env = mm.loadPlugin("amazon-bestellungen.lua")
 local bookingDate = os.time({ year = 2026, month = 7, day = 22 })
 local now = os.time() + 86400
 local NET_TEXT = "Rücksendekosten"
-local REFUND_PREFIX = "Erstattung für Bestellung"
 
 local fixtureHtml = [[
 <div id="orderDetails">
@@ -84,7 +83,7 @@ do
   local txs = emitOrder(order)
   local refunds, netLines, returnedItems = 0, 0, 0
   for _, tx in ipairs(txs) do
-    if (tx.name or ""):find(REFUND_PREFIX, 1, true) then
+    if tx.amount > 0 then
       refunds = refunds + 1
     elseif tx.name == NET_TEXT then
       netLines = netLines + 1
@@ -106,8 +105,10 @@ do
   env.applyAccountAttribute("keepStorno", "false")
   local refunds, returnedItems = 0, 0
   for _, tx in ipairs(txs) do
-    if (tx.name or ""):find(REFUND_PREFIX, 1, true) then
+    if tx.amount > 0 then
       refunds = refunds + 1
+      assert((tx.name or ""):find("Seac Extreme optische", 1, true) ~= nil,
+        "refund carries the returned item text, got " .. names(txs))
       assert(math.abs(tx.amount - 48.38) < 0.001, "refund +48,38")
     elseif (tx.name or ""):find("Seac Extreme optische", 1, true) then
       returnedItems = returnedItems + 1
@@ -152,8 +153,10 @@ do
   env.emitOrderAdjustments(ctx, order, order.orderCode, true)
   local refunds = 0
   for _, tx in ipairs(ctx.transactions) do
-    if (tx.name or ""):find(REFUND_PREFIX, 1, true) then
+    if tx.amount > 0 then
       refunds = refunds + 1
+      assert(tx.name == "Returned item",
+        "excess refund carries the returned item text, got " .. names(ctx.transactions))
       assert(math.abs(tx.amount - 15.0) < 0.001, "excess refund capped to +15,00, got " .. tostring(tx.amount))
     end
   end

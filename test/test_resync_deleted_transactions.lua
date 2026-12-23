@@ -57,8 +57,8 @@ assert(#first == 2, "new resync token must re-emit cached purchase and refund on
 local purchaseCount = 0
 local refundCount = 0
 for _, transaction in ipairs(first) do
-  if transaction.name == "Cached item" then purchaseCount = purchaseCount + 1 end
-  if transaction.name == "Erstattung für Bestellung " .. orderCode then refundCount = refundCount + 1 end
+  if transaction.name == "Cached item" and transaction.amount < 0 then purchaseCount = purchaseCount + 1 end
+  if transaction.name == "Cached item" and transaction.amount > 0 then refundCount = refundCount + 1 end
 end
 assert(purchaseCount == 1, "resync must return the cached purchase")
 assert(refundCount == 1, "resync must return the cached refund")

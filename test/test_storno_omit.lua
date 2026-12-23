@@ -83,10 +83,10 @@ do
   local txs = emitOrder(order)
   setKeepStorno(false)
   local purchases = countBy(txs, function(tx)
-    return tx.name == "Item 303-keep-refund"
+    return tx.name == "Item 303-keep-refund" and tx.amount < 0
   end)
   local refunds = countBy(txs, function(tx)
-    return (tx.name or ""):find("Erstattung für Bestellung", 1, true) ~= nil
+    return tx.name == "Item 303-keep-refund" and tx.amount > 0
   end)
   assert(purchases == 1, "keepStorno must emit purchase, got " .. names(txs))
   assert(refunds == 1, "keepStorno must emit refund, got " .. names(txs))
@@ -98,10 +98,10 @@ do
   env.registerRefundTransaction(order, bookingDate + 86400, 2000)
   local txs = emitOrder(order)
   local purchases = countBy(txs, function(tx)
-    return tx.name == "Item 303-part-refund"
+    return tx.name == "Item 303-part-refund" and tx.amount < 0
   end)
   local refunds = countBy(txs, function(tx)
-    return (tx.name or ""):find("Erstattung für Bestellung", 1, true) ~= nil
+    return tx.name == "Item 303-part-refund" and tx.amount > 0
   end)
   assert(purchases == 1, "partial refund must keep purchase, got " .. names(txs))
   assert(refunds == 1, "partial refund must keep credit, got " .. names(txs))
@@ -114,10 +114,10 @@ do
   env.registerRefundTransaction(order, bookingDate + 86400, 670)
   local txs = emitOrder(order)
   local purchases = countBy(txs, function(tx)
-    return tx.name == "Item 303-later-refund"
+    return tx.name == "Item 303-later-refund" and tx.amount < 0
   end)
   local refunds = countBy(txs, function(tx)
-    return (tx.name or ""):find("Erstattung für Bestellung", 1, true) ~= nil
+    return tx.name == "Item 303-later-refund" and tx.amount > 0
   end)
   assert(purchases == 0, "already emitted purchase must not re-import, got " .. names(txs))
   assert(refunds == 1, "later full refund must still import, got " .. names(txs))
