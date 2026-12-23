@@ -1283,7 +1283,7 @@ end
 local baseurl='https://www'..const.domain
 
 -- NOTE: version must be a Lua number (no letters).
-WebBanking{version  = 2.19,
+WebBanking{version  = 2.20,
   url         = baseurl,
   services    = const.services,
   description = const.description}
@@ -2556,6 +2556,15 @@ function compactPartialReturnCents(order)
   }
 end
 
+--- Compact partial returns normally skip summary extras because the net line
+-- absorbs retained-cost layouts (order total 0 after a full return). With an
+-- explicit refund row and a positive order total, shipping and discounts are
+-- real charged amounts and must be booked as well (#5).
+function compactPartialReturnKeepsExtras(order)
+  return order.explicitRefundRow == true
+    and type(order.orderTotal) == 'number' and order.orderTotal > 0
+end
+
 function adjustmentTransactionName(purpose, orderCode)
   if purpose then
     return const.returnText..purpose
@@ -2714,10 +2723,6 @@ function emitPurchaseLines(ctx, order, orderCode)
     return
   end
   local compact=compactPartialReturnCents(order)
-  if compact ~= nil and not config.keepStorno and not orderHasKeptPurchaseItems(order) then
-    markOrderEmittedForAccount(order, ctx.accountNumber)
-    return
-  end
   local didEmit=false
   local function emitPositions(positions)
     if type(positions) ~= 'table' then
@@ -2738,16 +2743,11 @@ function emitPurchaseLines(ctx, order, orderCode)
       end
     end
   end
-  if config.keepStorno or orderHasKeptPurchaseItems(order) then
-    emitPositions(order.orderPositions)
-  end
-  if config.keepStorno then
-    emitPositions(order.returnedPositions)
-  end
-  if compact == nil then
+  local function emitExtras()
     local extras, leftover=resolvedSummaryExtras(order)
     -- Match item positions (bookingDate+1) so Mix nets extras on the same calendar day.
     local purchaseBookingDate=order.bookingDate+1
+    local extrasCents=0
     for _,extra in ipairs(extras) do
       if extra.amount ~= 0 then
         table.insert(ctx.transactions, makeAccountTransaction(
@@ -2757,11 +2757,33 @@ function emitPurchaseLines(ctx, order, orderCode)
           extra.amount/ctx.divisor,
           purchaseBookingDate
         ))
+        extrasCents=extrasCents+extra.amount
         didEmit=true
       end
     end
-    -- keepStorno on unbilled cancel: leftover offsets the item lines (not Bestelldifferenz).
-    if leftover ~= 0 and order.unbilledCancel and config.keepStorno then
+    -- keepStorno on unbilled cancel: offset what was emitted for the cancelled
+    -- part (#36). Whole-order unbilled also offsets the emitted extras (legacy
+    -- pages keep items in orderSum, new pages in cancelledPositions), while a
+    -- partial cancel keeps its genuinely billed extras booked.
+    local cancelledCents=positionsCents(order.cancelledPositions)
+    local offsetCents=nil
+    if config.keepStorno then
+      if order.unbilledCancel then
+        offsetCents=math.max(tonumber(order.orderSum) or 0, cancelledCents)+extrasCents
+      elseif cancelledCents > 0 then
+        offsetCents=cancelledCents
+      end
+    end
+    if offsetCents ~= nil and offsetCents ~= 0 then
+      table.insert(ctx.transactions, makeAccountTransaction(
+        order,
+        orderCode,
+        const.stornoText,
+        -offsetCents/ctx.divisor,
+        purchaseBookingDate
+      ))
+      didEmit=true
+    elseif leftover ~= 0 and order.unbilledCancel and config.keepStorno then
       table.insert(ctx.transactions, makeAccountTransaction(
         order,
         orderCode,
@@ -2771,6 +2793,23 @@ function emitPurchaseLines(ctx, order, orderCode)
       ))
       didEmit=true
     end
+  end
+  if compact ~= nil and not config.keepStorno and not orderHasKeptPurchaseItems(order) then
+    if compactPartialReturnKeepsExtras(order) then
+      emitExtras()
+    end
+    markOrderEmittedForAccount(order, ctx.accountNumber)
+    return
+  end
+  if config.keepStorno or orderHasKeptPurchaseItems(order) then
+    emitPositions(order.orderPositions)
+  end
+  if config.keepStorno then
+    emitPositions(order.returnedPositions)
+    emitPositions(order.cancelledPositions)
+  end
+  if compact == nil or compactPartialReturnKeepsExtras(order) then
+    emitExtras()
   end
   if didEmit then
     markOrderEmittedForAccount(order, ctx.accountNumber)
@@ -3130,11 +3169,27 @@ function debugSummaryRow(name, kind, outcome, amount)
     "outcome", outcome, "amountCents", amount or "none")
 end
 
+--- True when the summary carries an explicit refund-total row (#5). Then
+-- promotion credits (Werbeaktion/Rabatt) are genuine purchase discounts.
+-- "Gutschein eingelöst" rows stay return credits: on return pages they
+-- settle retained amounts instead of discounting the purchase.
+function orderDetailsHasExplicitRefundRow(orderDetails)
+  local found=false
+  orderDetails:xpath('.//div[contains(@class,"od-line-item-row")][.//*[contains(@class,"od-line-item-row-label")]]'):each(function(index,row)
+    local label=row:xpath('.//*[contains(@class,"od-line-item-row-label")]'):text()
+    if label:find("Erstattung") then
+      found=true
+    end
+  end)
+  return found
+end
+
 --- @function getSummaryExtrasFromDetails
 -- Bookable Bestellübersicht rows (shipping, coupon, gift wrap, …), signed cents.
 function getSummaryExtrasFromDetails(orderDetails)
   local extras={}
-  local skipReturnCredits=orderDetailsHasReturnActivity(orderDetails)
+  local returnActivity=orderDetailsHasReturnActivity(orderDetails)
+  local explicitRefundRow=orderDetailsHasExplicitRefundRow(orderDetails)
   orderDetails:xpath('.//div[contains(@class,"od-line-item-row")]'):each(function(index,row)
     local name=normalizeSummaryLabel(row:xpath('.//*[contains(@class,"od-line-item-row-label")]'):text())
     local kind=summaryLabelKind(name)
@@ -3148,7 +3203,10 @@ function getSummaryExtrasFromDetails(orderDetails)
       debugSummaryRow(name,kind,'dropped: amount zero',0)
     else
       -- In a return order a credit is only kept to pair it with shipping (see resolvedSummaryExtras).
-      local returnCredit=skipReturnCredits and kind == 'credit'
+      -- Beside an explicit refund row, promotion discounts are genuine (#5);
+      -- Gutschein rows remain return credits (see orderDetailsHasExplicitRefundRow).
+      local returnCredit=returnActivity and kind == 'credit'
+        and not (explicitRefundRow and name:find('Gutschein', 1, true) == nil)
       debugSummaryRow(name,kind,returnCredit and 'return activity: kept for shipping pairing only' or 'booked',amount)
       if kind == 'other' then
         logDebug("getOrderDetails unclassified summary row",
@@ -3285,22 +3343,42 @@ function grossUpShippingToTotal(extras, leftover)
   if leftover <= 0 then
     return leftover
   end
-  local shippingIndex=nil
+  local shippingIndices={}
   for index,extra in ipairs(extras) do
     if extra.amount > 0 and isShippingExtraName(extra.name) then
-      if shippingIndex ~= nil then
-        return leftover
-      end
-      shippingIndex=index
+      shippingIndices[#shippingIndices+1]=index
     end
   end
-  if shippingIndex == nil then
+  if #shippingIndices == 0 then
     return leftover
   end
-  local netCents=extras[shippingIndex].amount
+  if #shippingIndices == 1 then
+    local netCents=extras[shippingIndices[1]].amount
+    for _,percent in ipairs(statutoryVatPercents) do
+      if math.abs(leftover-netCents*percent/100) <= 1 then
+        extras[shippingIndices[1]].amount=netCents+leftover
+        return 0
+      end
+    end
+    return leftover
+  end
+  -- Multiple shipping rows (#5): gross each row up by the same VAT rate when
+  -- the rounded per-row VAT amounts explain the leftover (residual +-1 ct on
+  -- the first row, matching the single-row rounding tolerance).
   for _,percent in ipairs(statutoryVatPercents) do
-    if math.abs(leftover-netCents*percent/100) <= 1 then
-      extras[shippingIndex].amount=netCents+leftover
+    local vatByIndex={}
+    local totalVat=0
+    for _,index in ipairs(shippingIndices) do
+      local vat=math.floor((extras[index].amount*percent+50)/100)
+      vatByIndex[index]=vat
+      totalVat=totalVat+vat
+    end
+    if math.abs(leftover-totalVat) <= 1 then
+      for _,index in ipairs(shippingIndices) do
+        extras[index].amount=extras[index].amount+vatByIndex[index]
+      end
+      local firstIndex=shippingIndices[1]
+      extras[firstIndex].amount=extras[firstIndex].amount+(leftover-totalVat)
       return 0
     end
   end
@@ -3378,14 +3456,52 @@ function getTotalsFromDetails(orderDetails)
   return lastBold
 end
 
+--- Grid wrapping one order item, or nil when the item has no grid ancestor.
+function orderItemGrid(item)
+  if item == nil then
+    return nil
+  end
+  local grid=item:xpath('ancestor::div[contains(concat(" ",normalize-space(@class)," ")," a-fixed-left-grid-inner ")][1]')
+  if grid:length() == 0 then
+    return nil
+  end
+  return grid
+end
+
+--- True when an item block says cancelled AND not billed (#36). Both wordings
+-- must appear in the item's own block so sibling items stay untouched.
+function itemBlockTextIsUnbilledCancel(blockText)
+  if type(blockText) ~= 'string' or blockText == '' then
+    return false
+  end
+  if blockText:find('Storniert', 1, true) == nil
+      and blockText:find('Cancelled', 1, true) == nil
+      and blockText:find('Canceled', 1, true) == nil then
+    return false
+  end
+  return blockText:find('nicht in Rechnung', 1, true) ~= nil
+    or blockText:find('was not charged', 1, true) ~= nil
+    or blockText:find('not billed', 1, true) ~= nil
+    or blockText:find('not charged', 1, true) ~= nil
+end
+
+function isUnbilledCancelledItemRow(item)
+  local grid=orderItemGrid(item)
+  local block=grid or item
+  if block == nil then
+    return false
+  end
+  return itemBlockTextIsUnbilledCancel(trim(block:text()))
+end
+
 --- @function isReturnedOrderItemRow
 -- Returned items keep a return-status link; refund is booked via getRefundFromDetails.
 function isReturnedOrderItemRow(item)
   if item == nil then
     return false
   end
-  local grid=item:xpath('ancestor::div[contains(concat(" ",normalize-space(@class)," ")," a-fixed-left-grid-inner ")][1]')
-  if grid:length() == 0 then
+  local grid=orderItemGrid(item)
+  if grid == nil then
     return false
   end
   -- Only a return-status link marks this item as returned; the generic
@@ -3407,6 +3523,7 @@ end
 function getPositionsFromDetails(orderDetails,order)
   order.orderPositions={}
   order.returnedPositions={}
+  order.cancelledPositions={}
   order.orderSum=0
   orderDetails:xpath('.//*[@data-component="purchasedItemsRightGrid"]'):each(function(index,item)
     local purpose=trim(item:xpath('.//*[@data-component="itemTitle"]'):text())
@@ -3420,12 +3537,17 @@ function getPositionsFromDetails(orderDetails,order)
       qtyText=item:xpath('.//*[@data-component="quantity"]'):text()
     end
     local qty=getQtyNew(qtyText)
-    if purpose == '' or amount == invalidPrice then
+    -- Unbilled-cancelled items (#36) are never charged: keep them out of the
+    -- purchase sum (recorded separately for optional keepStorno display).
+    local cancelled=isUnbilledCancelledItemRow(item)
+    if purpose == '' or (amount == invalidPrice and not cancelled) then
       order.invalidArticles=true
       return
     end
-    local position={purpose=purpose,amount=amount,qty=qty}
-    if isReturnedOrderItemRow(item) then
+    local position={purpose=purpose,amount=amount == invalidPrice and 0 or amount,qty=qty}
+    if cancelled then
+      table.insert(order.cancelledPositions,position)
+    elseif isReturnedOrderItemRow(item) then
       table.insert(order.returnedPositions,position)
     else
       table.insert(order.orderPositions,position)
@@ -3491,6 +3613,7 @@ function getRefundFromDetails(orderDetails,order)
     if label:find("Erstattung") then
       local amount=getPrice(row:xpath('.//*[contains(@class,"od-line-item-row-content")]'):text())
       if amount ~= invalidPrice and amount > 0 then
+        order.explicitRefundRow=true
         registerRefundTransaction(order, bookingDate, amount)
         --debugBuffer.print("refund",order.orderCode,amount)
       end
@@ -3586,6 +3709,7 @@ end
 function getPositionsFromUffDetails(uffRoot, order)
   order.orderPositions={}
   order.returnedPositions={}
+  order.cancelledPositions={}
   order.orderSum=0
   if uffRoot == nil then
     return
@@ -3609,12 +3733,18 @@ function getPositionsFromUffDetails(uffRoot, order)
       './/*[contains(@class,"item-view-qty") or contains(@class,"od-item-view-qty")]'
     ):text()
     local qty=getQtyNew(qtyText)
-    if amount == invalidPrice then
+    local cancelled=itemBlockTextIsUnbilledCancel(trim(grid:text()))
+    if amount == invalidPrice and not cancelled then
       order.invalidArticles=true
       return
     end
-    table.insert(order.orderPositions,{purpose=purpose,amount=amount,qty=qty})
-    order.orderSum=order.orderSum+amount*qty
+    local position={purpose=purpose,amount=amount == invalidPrice and 0 or amount,qty=qty}
+    if cancelled then
+      table.insert(order.cancelledPositions,position)
+    else
+      table.insert(order.orderPositions,position)
+      order.orderSum=order.orderSum+amount*qty
+    end
   end)
 end
 
@@ -3686,22 +3816,13 @@ function applyParsedOrderDetailsRoot(order, orderDetails, layout)
       orderDateSource, layout)
   end
 
-  if isUnbilledCancellation(orderDetails) then
-    order.unbilledCancel=true
-  else
-    order.unbilledCancel=nil
-  end
+  local pageUnbilled=isUnbilledCancellation(orderDetails)
 
   local orderTotal
   if layout == "uff" then
     orderTotal=getTotalsFromUffDetails(orderDetails)
   else
     orderTotal=getTotalsFromDetails(orderDetails)
-  end
-  if order.unbilledCancel then
-    order.orderTotal=0
-  elseif orderTotal ~= invalidPrice then
-    order.orderTotal=orderTotal
   end
 
   getPositionsFromDetails(orderDetails,order)
@@ -3711,8 +3832,25 @@ function applyParsedOrderDetailsRoot(order, orderDetails, layout)
   if order.invalidArticles ~= nil then
     order.orderPositions={}
     order.returnedPositions={}
+    order.cancelledPositions={}
     order.orderSum=0
     order.invalidArticles=nil
+  end
+  -- Partial unbilled cancel (#36): billed positions beside unbilled-cancelled
+  -- items mean only part of the order was cancelled unbilled, not all of it.
+  -- Whole-order pages without per-item markers keep the legacy flag.
+  if pageUnbilled and orderHasPositions(order)
+      and positionsCents(order.cancelledPositions) > 0 then
+    order.unbilledCancel=nil
+  elseif pageUnbilled then
+    order.unbilledCancel=true
+  else
+    order.unbilledCancel=nil
+  end
+  if order.unbilledCancel then
+    order.orderTotal=0
+  elseif orderTotal ~= invalidPrice then
+    order.orderTotal=orderTotal
   end
   -- UFF item pages often omit the summary block. Use positions as total only when
   -- no prior reliable Gesamtsumme exists (never shrink a known orderTotal on rescan).
@@ -3732,6 +3870,7 @@ function applyParsedOrderDetailsRoot(order, orderDetails, layout)
     -- Empty/failed parse must not permanently block a later real position emit.
     clearOrderEmittedFlags(order, true)
   end
+  order.explicitRefundRow=nil
   if not order.unbilledCancel then
     getRefundFromDetails(orderDetails,order)
   end

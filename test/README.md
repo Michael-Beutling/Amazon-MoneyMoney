@@ -37,7 +37,7 @@ for test_file in test/test_*.lua; do ./test/run.sh "$test_file"; done
 | Amazon Business Analytics | `test_aba_*.lua` |
 | Invoice PDFs | `test_invoice_*.lua` (Zuordnung/Split: `test_invoice_pdf_assign.lua`) |
 | Details and incomplete-refresh | `test_details_rescan.lua`, `test_missing_order_date_backoff.lua`, `test_order_date_parsing.lua`, `test_diagnostics_debug.lua`, `test_business_unloadable_order_details.lua`, `test_incomplete_refresh_dummy.lua`, `test_emit_no_dummies.lua`, `test_login_nil_page.lua` |
-| Transactions, refunds, returns | `test_transaction_fields.lua`, `test_summary_adjustments.lua`, `test_prime_shipping_pairing.lua`, `test_refund_reimport.lua`, `test_storno_omit.lua`, `test_partial_return.lua`, `test_full_return_retained_shipping.lua`, `test_floating_ausgleich.lua`, `test_messagelist.lua`, `test_ledger_modes.lua`, `test_transaction_ids.lua` |
+| Transactions, refunds, returns | `test_transaction_fields.lua`, `test_summary_adjustments.lua`, `test_prime_shipping_pairing.lua`, `test_refund_reimport.lua`, `test_storno_omit.lua`, `test_partial_return.lua`, `test_full_return_retained_shipping.lua`, `test_floating_ausgleich.lua`, `test_messagelist.lua`, `test_ledger_modes.lua`, `test_transaction_ids.lua`, `test_cancelled_item_and_summary_grossup.lua` |
 | Conformity and schema | `test_conformity_regressions.lua`, `test_schema_upgrade_load.lua` |
 
 Wildcards mean every matching `test/test_*.lua`. The loop above is the source of
