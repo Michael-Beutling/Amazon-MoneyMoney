@@ -1291,7 +1291,7 @@ end
 local baseurl='https://www'..const.domain
 
 -- NOTE: version must be a Lua number (no letters).
-WebBanking{version  = 2.22,
+WebBanking{version  = 2.23,
   url         = baseurl,
   services    = const.services,
   description = const.description}
@@ -3092,18 +3092,26 @@ function signedSummaryAmount(priceText, kind)
 end
 
 --- @function isUnbilledCancellation
--- Amazon: Storniert and explicitly not billed.
+-- Amazon: Storniert and explicitly not billed. The banner phrases may sit in
+-- separate child elements (heading plus sentence) or near the shipment status
+-- only, so search the status subtree text with contains() instead of relying
+-- on one node's text() carrying both phrases.
 function isUnbilledCancellation(orderDetails)
-  local status=trim(orderDetails:xpath('.//*[@data-component="shipmentStatus"]'):text())
-  if status == '' then
-    status=trim(orderDetails:xpath('.//*[contains(@class,"od-status-message")]'):text())
+  local statusNode=orderDetails:xpath('.//*[@data-component="shipmentStatus"]')
+  if statusNode:length() == 0 then
+    statusNode=orderDetails:xpath('.//*[contains(@class,"od-status-message")]')
+    if statusNode:length() > 0 then
+      statusNode=statusNode:xpath('ancestor::div[1]')
+    end
   end
-  if status:find('Storniert') == nil and status:find('Cancelled') == nil then
+  if statusNode:length() == 0 then
     return false
   end
-  return status:find('nicht in Rechnung') ~= nil
-    or status:find('not billed') ~= nil
-    or status:find('was not charged') ~= nil
+  if statusNode:xpath('.//*[contains(.,"Storniert") or contains(.,"Cancelled")]'):length() == 0 then
+    return false
+  end
+  return statusNode:xpath('.//*[contains(.,"nicht in Rechnung")'
+    .. ' or contains(.,"not billed") or contains(.,"was not charged")]'):length() > 0
 end
 
 --- True when a data-component node exists under the order-details root.

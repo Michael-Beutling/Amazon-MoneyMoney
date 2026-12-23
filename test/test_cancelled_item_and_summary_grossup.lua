@@ -176,6 +176,69 @@ do
     "keepStorno whole-order unbilled nets to 0 incl. shipping, got " .. names(kept))
 end
 
+print("== #36 order-level cancel banner outside the item grid (306-2348144) ==")
+do
+  local html = [[
+<div id="orderDetails">
+  <div data-component="orderDate">17. Juli 2018</div>
+  <div class="a-fixed-right-grid-col a-col-left">
+    <div data-component="shipmentStatus">
+      <div class="a-row">
+        <div class="a-section">
+          <div class="a-row od-status-message"><span>Storniert</span></div>
+          <span>Deine Bestellung wurde storniert. Diese Bestellung wurde dir nicht in Rechnung gestellt.</span>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div class="a-fixed-left-grid-inner">
+    <div data-component="purchasedItemsRightGrid">
+      <div data-component="itemTitle">Crucial MX500 1TB Internes SSD</div>
+      <div data-component="unitPrice"><span class="a-offscreen">EUR 189,23</span></div>
+    </div>
+  </div>
+  <div class="od-line-item-row">
+    <span class="od-line-item-row-label a-text-bold">Gesamtsumme:</span>
+    <span class="od-line-item-row-content a-text-bold">EUR 189,23</span>
+  </div>
+</div>
+]]
+  local order = parseHtml(html, "306-2348144-6009139")
+  assert(order.unbilledCancel == true,
+    "order-level cancel banner must flag the whole order unbilled, got " .. tostring(order.unbilledCancel))
+  local txs = emitOrder(order)
+  assert(#txs == 0, "unbilled cancelled order emits nothing by default, got " .. names(txs))
+end
+
+print("== #36 cancel banner without shipmentStatus component ==")
+do
+  local html = [[
+<div id="orderDetails">
+  <div data-component="orderDate">17. Juli 2018</div>
+  <div class="a-section">
+    <div class="a-row od-status-message"><span>Storniert</span></div>
+    <span>Deine Bestellung wurde storniert. Diese Bestellung wurde dir nicht in Rechnung gestellt.</span>
+  </div>
+  <div class="a-fixed-left-grid-inner">
+    <div data-component="purchasedItemsRightGrid">
+      <div data-component="itemTitle">Crucial MX500 1TB Internes SSD</div>
+      <div data-component="unitPrice"><span class="a-offscreen">EUR 189,23</span></div>
+    </div>
+  </div>
+  <div class="od-line-item-row">
+    <span class="od-line-item-row-label a-text-bold">Gesamtsumme:</span>
+    <span class="od-line-item-row-content a-text-bold">EUR 189,23</span>
+  </div>
+</div>
+]]
+  local order = parseHtml(html, "306-2348144-banner-only")
+  assert(order.unbilledCancel == true,
+    "cancel banner in od-status-message must flag the whole order unbilled, got "
+      .. tostring(order.unbilledCancel))
+  local txs = emitOrder(order)
+  assert(#txs == 0, "unbilled cancelled order emits nothing by default, got " .. names(txs))
+end
+
 ------------------------------------------------------------------ #5 MULTI SHIPPING VAT
 print("== #5 shipping VAT gross-up across two shipping rows ==")
 do

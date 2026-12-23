@@ -28,6 +28,7 @@ local targets = {
   "orderDetailsTextContainsAny",
   "orderDetailsMatchesMarker",
   "isCancelledOrderDetailsStub",
+  "isUnbilledCancellation",
   "isUnloadableOrderDetailsPage",
   "cancelledStubLooksUnbilled",
   "completeCancelledOrderDetailsStub",
