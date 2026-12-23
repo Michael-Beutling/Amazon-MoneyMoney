@@ -1291,7 +1291,7 @@ end
 local baseurl='https://www'..const.domain
 
 -- NOTE: version must be a Lua number (no letters).
-WebBanking{version  = 2.21,
+WebBanking{version  = 2.22,
   url         = baseurl,
   services    = const.services,
   description = const.description}
@@ -2593,16 +2593,52 @@ function positionTitles(positions)
   return titles
 end
 
---- Product titles a refund leaf belongs to: the returned items, or the single
--- position when the return link classified no item as returned. nil when the
--- titles are not identifiable (multi-item order without returned positions).
-function refundTransactionPurpose(order)
+--- Titles of positions whose line total (lineTotal) or unit price matches the
+-- refund amount within a cent. Used only inside the one order the refund
+-- belongs to (the order code identifies it): a refund of exactly a position's
+-- amount attributes that position, never a position of another order.
+function titlesMatchingAmount(positions, amountCents, lineTotal)
+  local titles={}
+  if type(positions) ~= 'table' then
+    return titles
+  end
+  for _,position in ipairs(positions) do
+    local amount=tonumber(position.amount)
+    local qty=tonumber(position.qty)
+    local candidate=amount
+    if lineTotal and amount ~= nil and qty ~= nil then
+      candidate=amount*qty
+    end
+    if candidate ~= nil and math.abs(candidate-amountCents) <= 1
+        and type(position.purpose) == 'string' and position.purpose ~= '' then
+      table.insert(titles, position.purpose)
+    end
+  end
+  return titles
+end
+
+function refundAmountTitles(positions, amountCents)
+  local lineTitles=titlesMatchingAmount(positions, amountCents, true)
+  if #lineTitles > 0 then
+    return lineTitles
+  end
+  return titlesMatchingAmount(positions, amountCents, false)
+end
+
+--- Product titles a refund leaf belongs to: the returned items, the single
+-- position of a one-item order, or the position(s) of this order whose amount
+-- equals the refund amount when no return link classified an item. nil when
+-- the titles are not identifiable in this order.
+function refundTransactionPurpose(order, amountCents)
   local titles=positionTitles(order and order.returnedPositions)
   if #titles == 0 and type(order) == 'table' then
     local all=positionTitles(order.orderPositions)
     if #all == 1 then
       titles=all
     end
+  end
+  if #titles == 0 and type(order) == 'table' and type(amountCents) == 'number' then
+    titles=refundAmountTitles(order.orderPositions, amountCents)
   end
   if #titles == 0 then
     return nil
@@ -2613,22 +2649,22 @@ end
 --- Refunds carry the purchase booking text (product title), not the order
 -- code: the bookingText stored on the leaf at registration wins; legacy
 -- leaves without stored text fall back to the current positions.
-function refundTransactionName(order, orderCode, bookingText)
+function refundTransactionName(order, orderCode, bookingText, amountCents)
   if type(bookingText) == 'string' and bookingText ~= '' then
     return bookingText
   end
-  local purpose=refundTransactionPurpose(order)
+  local purpose=refundTransactionPurpose(order, amountCents)
   if purpose then
     return purpose
   end
   return const.refundTransaction..orderCode
 end
 
-function adjustmentNameForLeaf(order, purpose, orderCode, isReturn)
+function adjustmentNameForLeaf(order, purpose, orderCode, isReturn, amountCents)
   if isReturn then
     return adjustmentTransactionName(purpose, orderCode)
   end
-  return refundTransactionName(order, orderCode, purpose)
+  return refundTransactionName(order, orderCode, purpose, amountCents)
 end
 
 function markPartialReturnAdjustmentsOmitted(order, accountNumber)
@@ -2657,7 +2693,7 @@ function emitPartialReturnExcessRefunds(ctx, order, orderCode, report, excessRef
     if emitAmount <= 0 then
       return
     end
-    local name=adjustmentNameForLeaf(order, purpose, orderCode, isReturn)
+    local name=adjustmentNameForLeaf(order, purpose, orderCode, isReturn, emitAmount)
     emitAdjustmentLeaf(ctx, order, orderCode, leaf, bookingDate, emitAmount, name)
     remaining=remaining-emitAmount
   end)
@@ -2693,7 +2729,8 @@ function emitOrderAdjustments(ctx, order, orderCode, report)
   end
   forEachAdjustmentLeaf(order, function(leaf, bookingDate, amount, purpose, isReturn)
     emitAdjustmentLeaf(
-      ctx, order, orderCode, leaf, bookingDate, amount, adjustmentNameForLeaf(order, purpose, orderCode, isReturn))
+      ctx, order, orderCode, leaf, bookingDate, amount,
+      adjustmentNameForLeaf(order, purpose, orderCode, isReturn, amount))
   end)
 end
 
@@ -3712,7 +3749,7 @@ end
 function registerExplicitRefundTransaction(order, bookingDate, amount)
   local bookedAmount=grossUpRefundToGross(order, amount)
   if bookedAmount == amount then
-    registerRefundTransaction(order, bookingDate, amount, refundTransactionPurpose(order))
+    registerRefundTransaction(order, bookingDate, amount, refundTransactionPurpose(order, bookedAmount))
     return
   end
   local alreadyBooked, staleAmounts=staleNetPredecessors(order, bookingDate, bookedAmount)
@@ -3723,7 +3760,7 @@ function registerExplicitRefundTransaction(order, bookingDate, amount)
   for _,staleAmount in ipairs(staleAmounts) do
     byAmount[staleAmount]=nil
   end
-  registerRefundTransaction(order, bookingDate, bookedAmount, refundTransactionPurpose(order))
+  registerRefundTransaction(order, bookingDate, bookedAmount, refundTransactionPurpose(order, bookedAmount))
 end
 
 --- @function getRefundFromDetails

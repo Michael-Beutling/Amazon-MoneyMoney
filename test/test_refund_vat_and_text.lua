@@ -6,11 +6,12 @@ local mm = require("mm_shim")
 local env = mm.loadPlugin("amazon-bestellungen.lua")
 env.secUsername = "test@example.com"
 
-local function itemBlock(title, price, returned)
+local function itemBlock(title, price, returned, qtyText)
   local block = '<div class="a-fixed-left-grid-inner">'
     .. '<div data-component="purchasedItemsRightGrid">'
     .. '<div data-component="itemTitle">' .. title .. '</div>'
     .. '<div data-component="unitPrice"><span class="a-offscreen">EUR ' .. price .. '</span></div>'
+    .. (qtyText and '<div data-component="quantity">' .. qtyText .. '</div>' or '')
     .. '</div>'
   if returned then
     block = block .. '<a href="/gp/returns/status/foo">Status der Rücksendung/Erstattung</a>'
@@ -288,6 +289,77 @@ do
   local refund = findTx(txs, EMOS_TITLE, true)
   assert(refund ~= nil and math.abs(refund.amount - 15.09) < 0.001,
     "refund keeps the booking text stored at registration, got " .. names(txs))
+end
+
+print("== unclassified multi-item: refund text attributed by line amount within the order ==")
+do
+  local order = parseOrder("028-4814939-7918761",
+    itemBlock("Hausfelder Teller Set", "14,99", false)
+      .. itemBlock("Kopierpapier A4", "9,00", false)
+      .. itemBlock("Trockensack", "15,99", false),
+    summaryRow("Summe der Erstattung", "14,99")
+      .. summaryRow("Gesamtsumme:", "39,98"))
+  local leaf
+  for _, byAmount in pairs(order.refundTransactions or {}) do
+    for _, candidate in pairs(byAmount) do leaf = candidate end
+  end
+  assert(leaf ~= nil and leaf.bookingText == "Hausfelder Teller Set",
+    "refund of 14,99 must attribute to the 14,99 position of the same order, got "
+      .. tostring(leaf and leaf.bookingText))
+  leaf.bookingText = nil
+  setKeepStorno(true)
+  local txs = emitOrder(order)
+  setKeepStorno(false)
+  local refund = findTx(txs, "Hausfelder Teller Set", true)
+  assert(refund ~= nil and math.abs(refund.amount - 14.99) < 0.001,
+    "legacy leaf without stored text derives the amount-matched title at emit, got " .. names(txs))
+end
+
+print("== unclassified multi-item: refund of one unit of a qty-2 position ==")
+do
+  local order = parseOrder("028-unit-tier",
+    itemBlock("LED Streifen", "7,50", false, "2")
+      .. itemBlock("Klebeband", "9,00", false),
+    summaryRow("Summe der Erstattung", "7,50")
+      .. summaryRow("Gesamtsumme:", "24,00"))
+  local leaf
+  for _, byAmount in pairs(order.refundTransactions or {}) do
+    for _, candidate in pairs(byAmount) do leaf = candidate end
+  end
+  assert(leaf ~= nil and leaf.bookingText == "LED Streifen",
+    "refund of one 7,50 unit must attribute to the LED Streifen position, got "
+      .. tostring(leaf and leaf.bookingText))
+end
+
+print("== unclassified multi-item: two positions with the refund amount join their titles ==")
+do
+  local order = parseOrder("028-ambiguous-amount",
+    itemBlock("Becher Rot", "14,99", false)
+      .. itemBlock("Becher Blau", "14,99", false)
+      .. itemBlock("Teller", "9,00", false),
+    summaryRow("Summe der Erstattung", "14,99")
+      .. summaryRow("Gesamtsumme:", "38,98"))
+  local leaf
+  for _, byAmount in pairs(order.refundTransactions or {}) do
+    for _, candidate in pairs(byAmount) do leaf = candidate end
+  end
+  assert(leaf ~= nil and leaf.bookingText == "Becher Rot, Becher Blau",
+    "both amount-matched positions join, got " .. tostring(leaf and leaf.bookingText))
+end
+
+print("== unclassified multi-item: refund amount matches no position keeps the order-code text ==")
+do
+  local order = parseOrder("028-no-amount-match",
+    itemBlock("Hausfelder Teller Set", "14,99", false)
+      .. itemBlock("Kopierpapier A4", "9,00", false),
+    summaryRow("Summe der Erstattung", "12,00")
+      .. summaryRow("Gesamtsumme:", "23,99"))
+  setKeepStorno(true)
+  local txs = emitOrder(order)
+  setKeepStorno(false)
+  local refund = findTx(txs, "Erstattung für Bestellung 028-no-amount-match", true)
+  assert(refund ~= nil and math.abs(refund.amount - 12.00) < 0.001,
+    "unattributable refund keeps the order-code text, got " .. names(txs))
 end
 
 print("test_refund_vat_and_text OK")

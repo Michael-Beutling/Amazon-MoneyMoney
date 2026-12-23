@@ -90,6 +90,8 @@ local targets = {
   "isMixContraTransaction",
   "addBookingDateAmount",
   "positionTitles",
+  "titlesMatchingAmount",
+  "refundAmountTitles",
   "refundTransactionPurpose",
   "refundTransactionName",
   "adjustmentNameForLeaf",
