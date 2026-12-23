@@ -1,10 +1,14 @@
-# Enables GitHub auto-merge (squash) for non-draft same-repo PRs.
-# Merges only after required status checks pass (soft branch protection, no reviews).
+# Enables GitHub auto-merge (squash) for non-draft same-repo PRs, but only
+# after CodeRabbit has submitted an APPROVED review.
+# Why: when CodeRabbit hits its rate limit it reports its check as "skipped",
+# and GitHub counts a skipped required check as passed. Enabling auto-merge on
+# PR open therefore merged PRs without any CodeRabbit review (see #48).
+# Required status checks and resolved conversations still gate the merge.
 name: Auto-merge
 
 on:
-  pull_request:
-    types: [opened, reopened, synchronize, ready_for_review]
+  pull_request_review:
+    types: [submitted]
 
 permissions:
   contents: read
@@ -21,7 +25,9 @@ jobs:
     name: Enable auto-merge
     if: >
       github.event.pull_request.draft == false &&
-      github.event.pull_request.head.repo.full_name == github.repository
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.review.user.login == 'coderabbitai[bot]' &&
+      github.event.review.state == 'approved'
     runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '["ubuntu-latest"]') }}
     timeout-minutes: 5
     permissions:
