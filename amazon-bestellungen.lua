@@ -1291,7 +1291,7 @@ end
 local baseurl='https://www'..const.domain
 
 -- NOTE: version must be a Lua number (no letters).
-WebBanking{version  = 2.23,
+WebBanking{version  = 2.24,
   url         = baseurl,
   services    = const.services,
   description = const.description}
@@ -3091,27 +3091,44 @@ function signedSummaryAmount(priceText, kind)
   return cents
 end
 
---- @function isUnbilledCancellation
--- Amazon: Storniert and explicitly not billed. The banner phrases may sit in
--- separate child elements (heading plus sentence) or near the shipment status
--- only, so search the status subtree text with contains() instead of relying
--- on one node's text() carrying both phrases.
-function isUnbilledCancellation(orderDetails)
-  local statusNode=orderDetails:xpath('.//*[@data-component="shipmentStatus"]')
-  if statusNode:length() == 0 then
-    statusNode=orderDetails:xpath('.//*[contains(@class,"od-status-message")]')
-    if statusNode:length() > 0 then
-      statusNode=statusNode:xpath('ancestor::div[1]')
+--- Appends the trimmed text of every element matched by expr below a
+--- container. MoneyMoney's node text does not concatenate a subtree, so
+--- the leaf-element texts are gathered individually.
+-- @param #table texts accumulator
+-- @param #table containerSet
+-- @param string expr
+local function collectElementTexts(texts, containerSet, expr)
+  containerSet:xpath(expr):each(function(_,node)
+    local t=trim(node:text())
+    if t ~= '' then
+      texts[#texts+1]=t
     end
+  end)
+end
+
+--- @function isUnbilledCancellation
+-- Amazon: Storniert and explicitly not billed. The banner heading and the
+-- "not billed" sentence sit in separate leaf elements (heading span plus
+-- sentence span), and MoneyMoney's node text does not concatenate a whole
+-- subtree, so collect the text of the individual elements in the status
+-- and banner area instead of relying on one node's text() or on
+-- contains(., ...) subtree matching.
+function isUnbilledCancellation(orderDetails)
+  local parts={}
+  local statusSet=orderDetails:xpath('.//*[@data-component="shipmentStatus"]')
+  if statusSet:length() > 0 then
+    collectElementTexts(parts,statusSet,'.//*')
   end
-  if statusNode:length() == 0 then
+  orderDetails:xpath('.//*[contains(@class,"od-status-message")]'):each(function(_,node)
+    collectElementTexts(parts,node:xpath('ancestor::div[1]'),'.//*')
+  end)
+  local text=table.concat(parts,' ')
+  if text:find('Storniert') == nil and text:find('Cancelled') == nil then
     return false
   end
-  if statusNode:xpath('.//*[contains(.,"Storniert") or contains(.,"Cancelled")]'):length() == 0 then
-    return false
-  end
-  return statusNode:xpath('.//*[contains(.,"nicht in Rechnung")'
-    .. ' or contains(.,"not billed") or contains(.,"was not charged")]'):length() > 0
+  return text:find('nicht in Rechnung') ~= nil
+    or text:find('not billed') ~= nil
+    or text:find('was not charged') ~= nil
 end
 
 --- True when a data-component node exists under the order-details root.

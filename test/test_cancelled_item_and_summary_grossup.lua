@@ -239,6 +239,50 @@ do
   assert(#txs == 0, "unbilled cancelled order emits nothing by default, got " .. names(txs))
 end
 
+print("== #36 whole-order cancel without summary rows (305-2781579) ==")
+do
+  local html = [[
+<div id="orderDetails">
+  <div data-component="orderDate">10. Juli 2025</div>
+  <div class="a-fixed-right-grid-col a-col-left">
+    <div data-component="shipmentStatus">
+      <div class="a-row">
+        <h4 class="od-status-message"><span>Storniert</span></h4>
+        <div class="a-section">
+          <div class="a-row"><span>Deine Bestellung wurde storniert. Diese Bestellung wurde dir nicht in Rechnung gestellt.</span></div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div class="a-fixed-left-grid-inner">
+    <div data-component="purchasedItemsRightGrid">
+      <div data-component="itemTitle">Zwilling Messerblock</div>
+      <div data-component="unitPrice"><span class="a-offscreen">EUR 163,80</span></div>
+    </div>
+  </div>
+  <div class="a-fixed-left-grid-inner">
+    <div data-component="purchasedItemsRightGrid">
+      <div data-component="itemTitle">Princess Master Juicer</div>
+      <div data-component="unitPrice"><span class="a-offscreen">EUR 38,34</span></div>
+    </div>
+  </div>
+  <div class="a-fixed-left-grid-inner">
+    <div data-component="purchasedItemsRightGrid">
+      <div data-component="itemTitle">Fritz!Repeater 1200 AX</div>
+      <div data-component="unitPrice"><span class="a-offscreen">EUR 123,48</span></div>
+    </div>
+  </div>
+</div>
+]]
+  local order = parseHtml(html, "305-2781579-5966764")
+  assert(#order.orderPositions == 3,
+    "grid positions must be parsed even without summary rows, got " .. #order.orderPositions)
+  assert(order.unbilledCancel == true,
+    "whole-order cancel banner must flag the order unbilled, got " .. tostring(order.unbilledCancel))
+  local txs = emitOrder(order)
+  assert(#txs == 0, "unbilled cancelled order emits nothing by default, got " .. names(txs))
+end
+
 ------------------------------------------------------------------ #5 MULTI SHIPPING VAT
 print("== #5 shipping VAT gross-up across two shipping rows ==")
 do
