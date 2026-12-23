@@ -29,7 +29,7 @@ for test_file in test/test_*.lua; do ./test/run.sh "$test_file"; done
 | Area | Tests |
 |------|-------|
 | Host shim and HTML parser | `selftest.lua`, `test_parse.lua`, `test_html_encoding.lua`, `test_akamai_interstitial.lua` |
-| Login / WAF / cookie import | `test_aws_waf_softblock.lua`, `test_claim_collect_signin.lua`, `test_claim_collect_amazon_markup_2026.lua`, `test_login_otp_reprompt_and_stage.lua`, `test_login_passkey_password_fallback.lua`, `test_cookie_import.lua` |
+| Login / WAF / cookie import | `test_aws_waf_softblock.lua`, `test_claim_collect_signin.lua`, `test_claim_collect_amazon_markup_2026.lua`, `test_login_otp_reprompt_and_stage.lua`, `test_cookie_import.lua` |
 | Account discovery and attributes | `test_list_accounts.lua`, `test_account_attributes.lua`, `test_account_switcher.lua`, `test_emit_account_key.lua` |
 | Account setup and initial sync | `test_account_setup_no_harvest.lua`, `test_initial_sync_*.lua`, `test_full_refresh.lua`, `test_full_reimport.lua`, `test_empty_emit_misaligned.lua` |
 | Sub-account scheduling | `test_sub_account_scan_refresh.lua`, `test_mix_scan_round_robin.lua`, `test_realign_scan_priority.lua`, `test_preserve_incomplete_scan_login.lua` |

@@ -9283,24 +9283,9 @@ function amazonAuthAlertText(htmlNode)
   if htmlNode == nil then
     return ''
   end
-  -- Versteckte Boxen (aok-hidden an sich oder einem Vorfahren) zeigt Amazon nicht an.
-  local raw=htmlNode:xpath('//div[@id="auth-error-message-box"]'
-    ..'[not(ancestor-or-self::*[contains(concat(" ",normalize-space(@class)," ")," aok-hidden ")])]'):text()
+  local raw=htmlNode:xpath('//div[@id="auth-error-message-box"]'):text()
   local collapsed=raw:gsub("%s+", " "):gsub("^ ", ""):gsub(" $", "")
   return collapsed
-end
-
---- Passkey-Schritt (/ax/claim/auth, form#unified-passkey-form). Liefert, ob die Seite
--- angezeigt wird, und den Link zur Passwort-Anmeldung (nil, wenn er fehlt).
-function amazonPasskeyPasswordLink(htmlNode)
-  if htmlNode == nil or htmlNode:xpath('//form[@id="unified-passkey-form"]'):length() == 0 then
-    return false, nil
-  end
-  local href=htmlNode:xpath('//a[contains(@href,"selectedChallengeType=password")]'):attr('href')
-  if type(href) ~= 'string' or href == '' then
-    return true, nil
-  end
-  return true, href
 end
 
 function isCredentialRejectionMessage(message)
@@ -9460,8 +9445,6 @@ function loginSteps (protocol, bankCode, step, credentials, interactive)
 
   local leaveLoginLoop
   local loginLoops=1
-  -- Passwort-Link der Passkey-Seite nur einmal folgen, sonst droht eine Schleife.
-  local passkeyFallbackUsed=false
   repeat
     leaveLoginLoop=true
     webCacheState="login"..loginLoops
@@ -9469,30 +9452,6 @@ function loginSteps (protocol, bankCode, step, credentials, interactive)
 
     if html == nil then
       return failMissingLoginPage("Start")
-    end
-
-    -- Passkey-Seite: statt Passkey mit Passwort anmelden.
-    local passkeyPage, passwordLink=amazonPasskeyPasswordLink(html)
-    if passkeyPage then
-      local message
-      if passkeyFallbackUsed then
-        message="Amazon: Passkey-Seite erscheint erneut, Anmeldung mit Passwort nicht möglich"
-      elseif passwordLink == nil then
-        message="Amazon: Passkey-Seite ohne Passwort-Link, Anmeldung mit Passwort nicht möglich"
-      end
-      if message ~= nil then
-        MM.printStatus(message)
-        print("login error at stage "..loginStage..": "..message)
-        return message
-      end
-      passkeyFallbackUsed=true
-      enterLoginStage("Passkey-Schritt", "Amazon: Anmeldung mit Passwort statt Passkey…")
-      html=connectShop("GET", absoluteAmazonUrl(passwordLink))
-      if html == nil then
-        return failMissingLoginPage("Passkey")
-      end
-      -- Neuer Durchlauf, damit eine erneute Passkey-Seite den Einmal-Schutz trifft.
-      leaveLoginLoop=false
     end
 
     -- $x('//div[@id="auth-error-message-box"]')

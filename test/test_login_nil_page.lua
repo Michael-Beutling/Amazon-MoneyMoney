@@ -83,8 +83,7 @@ local function loginPageWithError(message)
   }
   return {
     xpath = function(_, query)
-      -- Auch die gefilterte Abfrage (ohne aok-hidden) trifft die Fehlerbox.
-      if query:find('//div[@id="auth-error-message-box"]', 1, true) == 1 then
+      if query == '//div[@id="auth-error-message-box"]' then
         return errorNode
       end
       return empty
