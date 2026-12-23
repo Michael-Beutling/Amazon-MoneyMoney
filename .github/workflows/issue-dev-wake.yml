@@ -6,6 +6,10 @@ name: Issue-Dev Wake
 # The forwarder sends the complete envelope in the webhook body, so the
 # dispatcher does not depend on a runner-local inbox path.
 # Secrets: ISSUE_DEV_WEBHOOK_SECRET (optional), ISSUE_DEV_GROK_WEBHOOK_URL, ISSUE_DEV_GROK_WEBHOOK_KEY.
+# Maintained forks as target repo (e.g. Amazon-MoneyMoney) must wake on
+# issues/comments: the job guard therefore checks the PR head repo instead
+# of repository.fork. PRs from foreign forks are skipped (no secrets there);
+# Dependabot PRs are skipped as well.
 
 on:
   issues:
@@ -35,7 +39,7 @@ jobs:
     name: Forward to Issue-Dev inbox / Grok
     runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '["ubuntu-latest"]') }}
     timeout-minutes: 5
-    if: github.event.repository.fork == false && (github.event_name != 'pull_request' || github.event.pull_request.user.login != 'dependabot[bot]')
+    if: (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || github.event.pull_request.user.login != 'dependabot[bot]')
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
