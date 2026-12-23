@@ -250,6 +250,40 @@ wiederkommen. Zu Sammelbuchungen siehe [Buchungsarten](#buchungsarten).
 `resyncDeletedTransactions` korrigiert solche Titel nicht: Es sendet nur die
 bereits gespeicherten Texte erneut.
 
+## Falsche Beträge oder Texte korrigieren
+
+Eine Aktualisierung ändert bereits gebuchte Beträge und Texte nicht. Werden
+Zeilen durch einen Fehler oder ein Update falsch gebucht (zum Beispiel ein
+Nettobetrag statt des Bruttobetrags bei einer Gutschrift, oder ein alter
+Buchungstext), gibt es zwei Wege:
+
+**Neu einlesen (empfohlen):**
+
+1. In MoneyMoney alle Umsätze löschen, deren Text oder Betrag sich beim
+   Neuimport ändert. Ändert sich der Text einer ganzen Zeilenart (zum
+   Beispiel aller Gutschriften), alle Zeilen mit dem alten Text löschen —
+   nicht nur die falsch berechneten. Sonst werden stehen gebliebene alte
+   Zeilen wegen der neuen Kennung nicht wiedererkannt und erscheinen
+   doppelt.
+2. `resetCache` in den Kontonotizen auf einen neuen Wert setzen und das
+   Konto mehrfach aktualisieren, bis der Hinweis zum Erstimport
+   verschwindet. Unveränderte Umsätze werden wiedererkannt und bleiben
+   stehen; gelöschte kommen mit den korrigierten Werten zurück. Bei
+   `monthly` und `yearly` vorher auch die alten Sammelbuchungen löschen
+   (siehe [Buchungsarten](#buchungsarten)).
+3. Nach einem Wechsel zu einer älteren Version die mit der neueren Version
+   importierten Zeilen vorher löschen, bevor die Historie neu eingelesen
+   wird.
+
+**Einzelne Zeile von Hand korrigieren:**
+
+Betrag und Text direkt in MoneyMoney ändern. Das ist nur eine Notlösung:
+Der Cache der Erweiterung behält den alten Wert. Die Handkorrektur nicht
+mit einem späteren Neuimport kombinieren (sonst Dublette), und nach dem
+Löschen der Zeile käme der alte Wert zurück.
+`resyncDeletedTransactions` korrigiert Beträge und Texte nicht — es sendet
+nur gespeicherte Werte erneut.
+
 ## Konto-Notizen
 
 Schlüssel und Wert unter **Konto → Einstellungen → Notizen**. Die ersten sieben
