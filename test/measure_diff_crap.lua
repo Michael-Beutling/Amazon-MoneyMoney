@@ -107,6 +107,8 @@ local targets = {
   "purchasePositionsCents",
   "orderHasKeptPurchaseItems",
   "positionReturnEligibilityEmpty",
+  "positionShipmentReturnPrep",
+  "restrictEligibilityPoolToPrepShipments",
   "eligibilityFallbackRefundCents",
   "eligibilityFallbackCandidates",
   "eligibilitySubsetSums",

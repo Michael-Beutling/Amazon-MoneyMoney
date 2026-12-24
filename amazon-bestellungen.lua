@@ -1291,7 +1291,7 @@ end
 local baseurl='https://www'..const.domain
 
 -- NOTE: version must be a Lua number (no letters).
-WebBanking{version  = 2.27,
+WebBanking{version  = 2.28,
   url         = baseurl,
   services    = const.services,
   description = const.description}
@@ -3705,6 +3705,17 @@ function positionReturnEligibilityEmpty(item)
   return not windowText
 end
 
+--- @function positionShipmentReturnPrep
+-- True when this item's shipment (a-fixed-right-grid-inner) carries the
+-- return-status prep link in its shipmentConnections: the shipment-scoped
+-- return signal (the item itself may be one of several in the shipment).
+function positionShipmentReturnPrep(item)
+  return item:xpath(
+    'ancestor::div[contains(concat(" ",normalize-space(@class)," ")," a-fixed-right-grid-inner ")][1]'
+      .. '//div[@data-component="shipmentConnections"]//a[contains(@href,"returns/prep")]'
+  ):length() > 0
+end
+
 --- @function getPositionsFromDetails
 -- 2024+ layout: each purchased item is a "purchasedItemsRightGrid" block holding
 -- data-component itemTitle / unitPrice / quantity. Fills order.orderPositions
@@ -3738,6 +3749,9 @@ function getPositionsFromDetails(orderDetails,order)
     local position={purpose=purpose,amount=amount == invalidPrice and 0 or amount,qty=qty}
     if positionReturnEligibilityEmpty(item) then
       position.returnEligibilityEmpty=true
+    end
+    if positionShipmentReturnPrep(item) then
+      position.shipmentReturnPrep=true
     end
     if cancelled then
       table.insert(order.cancelledPositions,position)
@@ -3882,10 +3896,29 @@ function eligibilityFallbackRefundCents(orderDetails)
   return sum
 end
 
+--- @function restrictEligibilityPoolToPrepShipments
+-- When any candidate sits in a shipment carrying the return prep link,
+-- the returned items are in those shipments; other empty-eligibility
+-- items (expired windows) leave the pool. Without a prep candidate the
+-- pool stays unrestricted (pages without shipment containers).
+function restrictEligibilityPoolToPrepShipments(candidates)
+  local restricted={}
+  for _,candidate in ipairs(candidates) do
+    if candidate.position.shipmentReturnPrep == true then
+      table.insert(restricted,candidate)
+    end
+  end
+  if #restricted > 0 then
+    return restricted
+  end
+  return candidates
+end
+
 --- @function eligibilityFallbackCandidates
--- Purchase positions whose return-eligibility block is present but empty.
--- More than 16 candidates would make the subset search ambiguous-prone
--- and expensive; the fallback then stays out.
+-- Purchase positions whose return-eligibility block is present but empty,
+-- restricted to prep-link shipments when those exist. More than 16 pool
+-- candidates would make the subset search ambiguous-prone and expensive;
+-- the fallback then stays out.
 function eligibilityFallbackCandidates(order)
   local candidates={}
   for _,position in ipairs(order.orderPositions or {}) do
@@ -3894,6 +3927,7 @@ function eligibilityFallbackCandidates(order)
       table.insert(candidates,{position=position,gross=gross})
     end
   end
+  candidates=restrictEligibilityPoolToPrepShipments(candidates)
   if #candidates == 0 or #candidates > 16 then
     return nil
   end

@@ -465,4 +465,107 @@ do
     "quantity-2 candidate returned at gross 20,00")
 end
 
+-- Shipment-scoped prep link (305-5686988-3710730 in the MoneyMoney log):
+-- one shipments container, one item per a-fixed-right-grid-inner shipment;
+-- only the returned item's shipmentConnections carries returns/prep.
+local function shipmentItemHtml(title, priceText, kind, prep)
+  local conn = prep
+    and '<a href="/spr/returns/prep?orderId=x">Status der Rücksendung/Erstattung</a>'
+    or '<a href="/ps/product-support/order?x=1">Produktsupport erhalten</a>'
+  return '<div class="a-box"><div class="a-box-inner"><div class="a-fixed-right-grid">'
+    .. '<div class="a-fixed-right-grid-inner">'
+    .. '<div class="a-fixed-right-grid-col a-col-left"><div data-component="shipmentsLeftGrid">'
+    .. '<div data-component="shipmentStatus"></div>'
+    .. '<div data-component="purchasedItems"><div class="a-fixed-left-grid-inner">'
+    .. '<div data-component="purchasedItemsRightGrid">'
+    .. '<div data-component="itemTitle">' .. title .. '</div>'
+    .. '<div data-component="unitPrice"><span class="a-offscreen">EUR ' .. priceText .. '</span></div>'
+    .. '<div data-component="itemReturnEligibility">' .. eligHtml(kind) .. '</div>'
+    .. '</div></div></div></div></div>'
+    .. '<div class="a-fixed-right-grid-col a-col-right"><div data-component="shipmentsRightGrid">'
+    .. '<div data-component="shipmentConnections">' .. conn .. '</div></div></div>'
+    .. '</div></div></div></div>'
+end
+
+local function shipmentsFixtureHtml(shipmentsHtml, extraRowsHtml, totalText, refundText)
+  local rows = extraRowsHtml
+    .. '<div class="od-line-item-row"><span class="od-line-item-row-label a-text-bold">Gesamtsumme:</span>'
+    .. '<span class="od-line-item-row-content a-text-bold">EUR ' .. totalText .. '</span></div>'
+    .. '<div class="od-line-item-row"><span class="od-line-item-row-label">Summe der Erstattung</span>'
+    .. '<span class="od-line-item-row-content">EUR ' .. refundText .. '</span></div>'
+  return '<div id="orderDetails"><div data-component="orderDate">7. August 2025</div>'
+    .. '<div data-component="shipments"><div class="a-box-group">' .. shipmentsHtml .. '</div></div>'
+    .. rows .. '</div>'
+end
+
+print("== prep shipment restricts fallback pool (305-5686988) ==")
+do
+  env.applyAccountAttribute("keepStorno", "false")
+  local html = shipmentsFixtureHtml(
+    shipmentItemHtml("suptek Monitor Halterung", "22,89", "empty", false)
+      .. shipmentItemHtml("Philips 346E2LAE Monitor", "222,94", "empty", false)
+      .. shipmentItemHtml("Viewsonic VX3418 Monitor", "309,95", "empty", true),
+    '<div class="od-line-item-row"><span class="od-line-item-row-label">Gutschein eingelöst:</span>'
+      .. '<span class="od-line-item-row-content">EUR 1,93</span></div>',
+    "500,71", "260,46")
+  local order = parseEligHtml(html, "305-5686988-3710730")
+  assert(#order.returnedPositions == 1 and order.returnedPositions[1].amount == 30995,
+    "only the prep-shipment item returned, got " .. tostring(#(order.returnedPositions or {})))
+  assert(#order.orderPositions == 2, "suptek and Philips stay purchases")
+  assert(order.orderSum == 2289 + 22294, "orderSum kept only")
+  local txs = emitOrder(order)
+  local keptPurchases, credits, returnedPurchases = 0, 0, 0
+  for _, tx in ipairs(txs) do
+    if tx.amount > 0 then
+      credits = credits + 1
+    elseif tx.name == "suptek Monitor Halterung" or tx.name == "Philips 346E2LAE Monitor" then
+      keptPurchases = keptPurchases + 1
+    elseif tx.name == "Viewsonic VX3418 Monitor" then
+      returnedPurchases = returnedPurchases + 1
+    end
+  end
+  assert(keptPurchases == 2, "suptek and Philips booked as purchases, got " .. names(txs))
+  assert(returnedPurchases == 0, "Viewsonic not booked as purchase, got " .. names(txs))
+  assert(credits == 0, "no excess credit on kept items, got " .. names(txs))
+end
+
+print("== prep shipment agrees with eligibility (Rowenta shape) ==")
+do
+  env.applyAccountAttribute("keepStorno", "false")
+  local html = shipmentsFixtureHtml(
+    shipmentItemHtml("Heizluefter behalten", "74,99", "window", false)
+      .. shipmentItemHtml("Heizluefter zurueck", "49,99", "empty", true),
+    "", "124,98", "49,99")
+  local order = parseEligHtml(html, "303-0995274-7159560")
+  assert(#order.returnedPositions == 1 and order.returnedPositions[1].amount == 4999,
+    "prep-shipment item returned")
+end
+
+print("== prep pool cap applies after restriction ==")
+do
+  env.applyAccountAttribute("keepStorno", "false")
+  local parts = {}
+  local cents = 0
+  for i = 1, 15 do
+    parts[#parts + 1] = shipmentItemHtml("Fremd " .. i, string.format("1,%02d", i), "empty", false)
+    cents = cents + 100 + i
+  end
+  parts[#parts + 1] = shipmentItemHtml("Prep eins", "1,16", "empty", true)
+  parts[#parts + 1] = shipmentItemHtml("Prep zwei", "1,17", "empty", true)
+  cents = cents + 116 + 117
+  local total = string.format("%d,%02d", math.floor(cents / 100), cents % 100)
+  local order = parseEligHtml(shipmentsFixtureHtml(table.concat(parts), "", total, "1,17"), "303-elig-1000017")
+  assert(#order.returnedPositions == 1 and order.returnedPositions[1].amount == 117,
+    "17 empty candidates, prep pool of 2 still classifies")
+  local many = {}
+  local cents2 = 0
+  for i = 1, 17 do
+    many[#many + 1] = shipmentItemHtml("Prep Artikel " .. i, string.format("1,%02d", i), "empty", true)
+    cents2 = cents2 + 100 + i
+  end
+  local total2 = string.format("%d,%02d", math.floor(cents2 / 100), cents2 % 100)
+  local order2 = parseEligHtml(shipmentsFixtureHtml(table.concat(many), "", total2, "1,05"), "303-elig-1000018")
+  assert(#(order2.returnedPositions or {}) == 0, "prep pool above cap stays unclassified")
+end
+
 print("test_partial_return OK")
