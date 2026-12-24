@@ -103,6 +103,8 @@ local targets = {
   "staleNetPredecessors",
   "registerExplicitRefundTransaction",
   "getRefundFromDetails",
+  "forEachExplicitRefundRow",
+  "vatCents",
   "isReturnedOrderItemRow",
   "purchasePositionsCents",
   "orderHasKeptPurchaseItems",

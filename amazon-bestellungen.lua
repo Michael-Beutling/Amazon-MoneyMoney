@@ -1291,7 +1291,7 @@ end
 local baseurl='https://www'..const.domain
 
 -- NOTE: version must be a Lua number (no letters).
-WebBanking{version  = 2.28,
+WebBanking{version  = 2.29,
   url         = baseurl,
   services    = const.services,
   description = const.description}
@@ -3314,17 +3314,29 @@ function debugSummaryRow(name, kind, outcome, amount)
     "outcome", outcome, "amountCents", amount or "none")
 end
 
---- True when the summary carries an explicit refund-total row (#5). Then
+--- @function forEachExplicitRefundRow
+-- Calls fn(amountCents) for every summary row labelled as refund total
+-- ("Summe der Erstattung"); amountCents is invalidPrice when unparseable.
+function forEachExplicitRefundRow(orderDetails,fn)
+  if type(fn) ~= 'function' then
+    return
+  end
+  orderDetails:xpath('.//div[contains(@class,"od-line-item-row")][.//*[contains(@class,"od-line-item-row-label")]]'):each(function(index,row)
+    local label=row:xpath('.//*[contains(@class,"od-line-item-row-label")]'):text()
+    if label:lower():find("erstattung",1,true) then
+      fn(getPrice(row:xpath('.//*[contains(@class,"od-line-item-row-content")]'):text()))
+    end
+  end)
+end
+
+-- True when the summary carries an explicit refund-total row (#5). Then
 -- promotion credits (Werbeaktion/Rabatt) are genuine purchase discounts.
 -- "Gutschein eingelöst" rows stay return credits: on return pages they
 -- settle retained amounts instead of discounting the purchase.
 function orderDetailsHasExplicitRefundRow(orderDetails)
   local found=false
-  orderDetails:xpath('.//div[contains(@class,"od-line-item-row")][.//*[contains(@class,"od-line-item-row-label")]]'):each(function(index,row)
-    local label=row:xpath('.//*[contains(@class,"od-line-item-row-label")]'):text()
-    if label:lower():find("erstattung",1,true) then
-      found=true
-    end
+  forEachExplicitRefundRow(orderDetails,function(amount)
+    found=true
   end)
   return found
 end
@@ -3479,6 +3491,12 @@ local function bookableRows(extras, paired, dropPairs)
   return rows
 end
 
+--- @function vatCents
+-- Statutory VAT on a net amount in cents, rounded to the nearest cent.
+function vatCents(netCents,percent)
+  return math.floor((netCents*percent+50)/100)
+end
+
 --- @function grossUpShippingToTotal
 -- The summary lists shipping net, but the order total includes its VAT. The leftover
 -- (total minus items minus extras) is booked on the shipping row only if it equals a
@@ -3514,7 +3532,7 @@ function grossUpShippingToTotal(extras, leftover)
     local vatByIndex={}
     local totalVat=0
     for _,index in ipairs(shippingIndices) do
-      local vat=math.floor((extras[index].amount*percent+50)/100)
+      local vat=vatCents(extras[index].amount,percent)
       vatByIndex[index]=vat
       totalVat=totalVat+vat
     end
@@ -3545,7 +3563,7 @@ function grossUpRefundToGross(order, amountCents)
   end
   local references={effectiveReturnedCents(order), billedOrderCents(order)}
   for _,percent in ipairs(statutoryVatPercents) do
-    local grossed=math.floor((amount*(100+percent)+50)/100)
+    local grossed=amount+vatCents(amount,percent)
     for _,reference in ipairs(references) do
       if reference > 0 and math.abs(grossed-reference) <= 1 then
         return grossed
@@ -3861,15 +3879,11 @@ function getRefundFromDetails(orderDetails,order)
   if bookingDate == nil or bookingDate == invalidDate then
     error("Amazon: Bestelldatum für Erstattung fehlt oder ist ungültig.")
   end
-  orderDetails:xpath('.//div[contains(@class,"od-line-item-row")][.//*[contains(@class,"od-line-item-row-label")]]'):each(function(index,row)
-    local label=row:xpath('.//*[contains(@class,"od-line-item-row-label")]'):text()
-    if label:lower():find("erstattung",1,true) then
-      local amount=getPrice(row:xpath('.//*[contains(@class,"od-line-item-row-content")]'):text())
-      if amount ~= invalidPrice and amount > 0 then
-        order.explicitRefundRow=true
-        registerExplicitRefundTransaction(order, bookingDate, amount)
-        --debugBuffer.print("refund",order.orderCode,amount)
-      end
+  forEachExplicitRefundRow(orderDetails,function(amount)
+    if amount ~= invalidPrice and amount > 0 then
+      order.explicitRefundRow=true
+      registerExplicitRefundTransaction(order, bookingDate, amount)
+      --debugBuffer.print("refund",order.orderCode,amount)
     end
   end)
   if orderDetailsHasReturnActivity(orderDetails) then
@@ -3882,14 +3896,9 @@ end
 -- Raw (pre-gross-up) sum of the explicit refund rows of this parse, or 0
 -- when the page carries no refund row.
 function eligibilityFallbackRefundCents(orderDetails)
-  if not orderDetailsHasExplicitRefundRow(orderDetails) then
-    return 0
-  end
   local sum=0
-  orderDetails:xpath('.//div[contains(@class,"od-line-item-row")][.//*[contains(@class,"od-line-item-row-label")]]'):each(function(index,row)
-    local label=row:xpath('.//*[contains(@class,"od-line-item-row-label")]'):text()
-    local amount=getPrice(row:xpath('.//*[contains(@class,"od-line-item-row-content")]'):text())
-    if label:lower():find("erstattung",1,true) and amount ~= invalidPrice and amount > 0 then
+  forEachExplicitRefundRow(orderDetails,function(amount)
+    if amount ~= invalidPrice and amount > 0 then
       sum=sum+amount
     end
   end)
