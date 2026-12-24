@@ -1291,7 +1291,7 @@ end
 local baseurl='https://www'..const.domain
 
 -- NOTE: version must be a Lua number (no letters).
-WebBanking{version  = 2.26,
+WebBanking{version  = 2.27,
   url         = baseurl,
   services    = const.services,
   description = const.description}
@@ -2456,7 +2456,10 @@ function purchasePositionsCents(order)
   if type(order) ~= 'table' then
     return 0
   end
-  return positionsCents(order.orderPositions)
+  -- All purchased positions: kept items plus returned ones (the parser
+  -- splits them). Comparing returned gross against kept-only would treat
+  -- a partial return pricier than the kept items as a full return.
+  return positionsCents(order.orderPositions) + returnedPositionsCents(order)
 end
 
 --- Return/refund activity on the order (details page or returned items).
@@ -3663,7 +3666,8 @@ function isUnbilledCancelledItemRow(item)
 end
 
 --- @function isReturnedOrderItemRow
--- Returned items keep a return-status link; refund is booked via getRefundFromDetails.
+-- Returned items keep a return-status link (older layout) or a pop link with
+-- returnUnitMappingId (current layout); refund is booked via getRefundFromDetails.
 function isReturnedOrderItemRow(item)
   if item == nil then
     return false
@@ -3672,14 +3676,33 @@ function isReturnedOrderItemRow(item)
   if grid == nil then
     return false
   end
-  -- Only a return-status link marks this item as returned; the generic
-  -- "Rückgabe oder Widerruf" eligibility CTA does not (see orderDetailsHasReturnActivity).
+  -- Only a return-status link or a returnUnitMappingId pop link marks this
+  -- item as returned; the generic "Rückgabe oder Widerruf" eligibility CTA
+  -- (pop link without mapping) does not (see orderDetailsHasReturnActivity).
   if grid:xpath(
-    './/a[contains(@href,"returns/status") or contains(@href,"return-status")]'
+    './/a[contains(@href,"returns/status") or contains(@href,"return-status") or contains(@href,"returnUnitMappingId")]'
   ):length() > 0 then
     return true
   end
   return grid:xpath('.//a[contains(.,"Rücksendung") or contains(.,"Erstattung")]'):length() > 0
+end
+
+--- @function positionReturnEligibilityEmpty
+-- True when the item's return-eligibility block exists but carries no text:
+-- the return window sentence is gone because the item was returned
+-- (business pages have no pop links to signal this instead).
+function positionReturnEligibilityEmpty(item)
+  local elig=item:xpath('.//*[@data-component="itemReturnEligibility"]')
+  if elig:length() == 0 then
+    return false
+  end
+  local windowText=false
+  elig:xpath('.//span'):each(function(index,span)
+    if trim(span:text()) ~= '' then
+      windowText=true
+    end
+  end)
+  return not windowText
 end
 
 --- @function getPositionsFromDetails
@@ -3713,6 +3736,9 @@ function getPositionsFromDetails(orderDetails,order)
       return
     end
     local position={purpose=purpose,amount=amount == invalidPrice and 0 or amount,qty=qty}
+    if positionReturnEligibilityEmpty(item) then
+      position.returnEligibilityEmpty=true
+    end
     if cancelled then
       table.insert(order.cancelledPositions,position)
     elseif isReturnedOrderItemRow(item) then
@@ -3836,6 +3862,137 @@ function getRefundFromDetails(orderDetails,order)
     inferReturnRefundFromDetails(orderDetails, order, bookingDate)
   end
   return
+end
+
+--- @function eligibilityFallbackRefundCents
+-- Raw (pre-gross-up) sum of the explicit refund rows of this parse, or 0
+-- when the page carries no refund row.
+function eligibilityFallbackRefundCents(orderDetails)
+  if not orderDetailsHasExplicitRefundRow(orderDetails) then
+    return 0
+  end
+  local sum=0
+  orderDetails:xpath('.//div[contains(@class,"od-line-item-row")][.//*[contains(@class,"od-line-item-row-label")]]'):each(function(index,row)
+    local label=row:xpath('.//*[contains(@class,"od-line-item-row-label")]'):text()
+    local amount=getPrice(row:xpath('.//*[contains(@class,"od-line-item-row-content")]'):text())
+    if label:lower():find("erstattung",1,true) and amount ~= invalidPrice and amount > 0 then
+      sum=sum+amount
+    end
+  end)
+  return sum
+end
+
+--- @function eligibilityFallbackCandidates
+-- Purchase positions whose return-eligibility block is present but empty.
+-- More than 16 candidates would make the subset search ambiguous-prone
+-- and expensive; the fallback then stays out.
+function eligibilityFallbackCandidates(order)
+  local candidates={}
+  for _,position in ipairs(order.orderPositions or {}) do
+    local gross=(tonumber(position.amount) or 0)*(tonumber(position.qty) or 0)
+    if position.returnEligibilityEmpty == true and gross > 0 then
+      table.insert(candidates,{position=position,gross=gross})
+    end
+  end
+  if #candidates == 0 or #candidates > 16 then
+    return nil
+  end
+  return candidates
+end
+
+--- @function eligibilitySubsetSums
+-- Gross sum per subset mask (bit i stands for candidate i), index mask+1.
+function eligibilitySubsetSums(candidates)
+  local sums={0}
+  for _,candidate in ipairs(candidates) do
+    local count=#sums
+    for j=1,count do
+      table.insert(sums,sums[j]+candidate.gross)
+    end
+  end
+  return sums
+end
+
+--- @function bestEligibilitySubset
+-- Subset whose gross is closest to the refund; nil on a tie (ambiguous).
+function bestEligibilitySubset(candidates,refundCents)
+  local sums=eligibilitySubsetSums(candidates)
+  local bestMask,bestDiff,tied=nil,nil,false
+  for mask=1,#sums-1 do
+    local diff=math.abs(sums[mask+1]-refundCents)
+    if bestDiff == nil or diff < bestDiff then
+      bestMask,bestDiff,tied=mask,diff,false
+    elseif diff == bestDiff then
+      tied=true
+    end
+  end
+  if tied then
+    return nil
+  end
+  return bestMask,sums[bestMask+1]
+end
+
+--- @function acceptedEligibilitySubset
+-- Best subset, accepted only when its gap to the refund is explained by
+-- the summary extras plus at most 4,90 EUR retained return costs.
+function acceptedEligibilitySubset(order,candidates,refundCents)
+  local total=tonumber(order.orderTotal)
+  if total == nil or total <= 0 then
+    return nil
+  end
+  local mask,gross=bestEligibilitySubset(candidates,refundCents)
+  local extrasMagnitude=math.abs(total-purchasePositionsCents(order))
+  if mask == nil or math.abs(gross-refundCents) > extrasMagnitude+490 then
+    return nil
+  end
+  return mask,gross
+end
+
+--- @function moveEligibilitySubsetToReturned
+-- Moves the masked candidate positions from purchases to returned ones.
+function moveEligibilitySubsetToReturned(order,candidates,mask,gross)
+  local selected={}
+  local bit=1
+  for _,candidate in ipairs(candidates) do
+    if math.floor(mask/bit) % 2 == 1 then
+      selected[candidate.position]=true
+    end
+    bit=bit*2
+  end
+  local kept={}
+  for _,position in ipairs(order.orderPositions or {}) do
+    if selected[position] then
+      table.insert(order.returnedPositions,position)
+    else
+      table.insert(kept,position)
+    end
+  end
+  order.orderPositions=kept
+  order.orderSum=(tonumber(order.orderSum) or 0)-gross
+end
+
+--- @function applyEligibilityWindowReturnFallback
+-- Business pages signal returned items only by the emptied eligibility
+-- block (no pop links). Reclassify the candidate subset that reconciles
+-- with the refund row; runs before getRefundFromDetails so gross-up and
+-- refund text derive from the reclassified positions.
+function applyEligibilityWindowReturnFallback(order,orderDetails)
+  if #(order.returnedPositions or {}) > 0 then
+    return
+  end
+  local refundCents=eligibilityFallbackRefundCents(orderDetails)
+  if refundCents <= 0 then
+    return
+  end
+  local candidates=eligibilityFallbackCandidates(order)
+  if candidates == nil then
+    return
+  end
+  local mask,gross=acceptedEligibilitySubset(order,candidates,refundCents)
+  if mask == nil then
+    return
+  end
+  moveEligibilitySubsetToReturned(order,candidates,mask,gross)
 end
 
 
@@ -4078,6 +4235,9 @@ function applyParsedOrderDetailsRoot(order, orderDetails, layout)
   order.summaryExtras=getSummaryExtrasFromDetails(orderDetails)
   if config.debug then
     debugOrderTotals(order)
+  end
+  if not order.unbilledCancel then
+    applyEligibilityWindowReturnFallback(order, orderDetails)
   end
   if not hadPositionsBeforeParse and orderHasPositions(order) then
     -- Empty/failed parse must not permanently block a later real position emit.

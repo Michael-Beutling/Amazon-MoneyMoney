@@ -103,6 +103,17 @@ local targets = {
   "staleNetPredecessors",
   "registerExplicitRefundTransaction",
   "getRefundFromDetails",
+  "isReturnedOrderItemRow",
+  "purchasePositionsCents",
+  "orderHasKeptPurchaseItems",
+  "positionReturnEligibilityEmpty",
+  "eligibilityFallbackRefundCents",
+  "eligibilityFallbackCandidates",
+  "eligibilitySubsetSums",
+  "bestEligibilitySubset",
+  "acceptedEligibilitySubset",
+  "moveEligibilitySubsetToReturned",
+  "applyEligibilityWindowReturnFallback",
 }
 
 local function extractFunction(name)
