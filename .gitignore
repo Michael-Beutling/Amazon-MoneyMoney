@@ -1,0 +1,21 @@
+# Personal data: saved Amazon HTML pages used for local parser tests
+test/pages/
+
+# Plugin runtime artifacts (written by the plugin when run with filesystem access)
+amazon_orders.json
+amazon-debug.log
+webCache/
+
+# Local MoneyMoney session logs / analysis dumps (not for git)
+Log/
+HAR/
+
+# Regression-test artifacts (written into MoneyMoney's Data dir at runtime)
+*_transactions.json
+*_transactions_master.json
+
+# Local agent workflow artifacts
+.superpowers/
+.worktrees/
+CLAUDE.md
+/docs/

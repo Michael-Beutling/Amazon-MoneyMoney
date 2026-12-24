@@ -1,0 +1,4 @@
+# All repository text files use LF; CRLF is not needed on macOS and breaks
+# shell shebangs (`#!/bin/bash -e\r`).
+* text=auto eol=lf
+*.sh text eol=lf

@@ -1,0 +1,20 @@
+Rechnung
+Rechnungsdatum
+/Lieferdatum                         07 Dezember 2026
+Rechnungsnummer                      DE64FRFDGAEUI
+Zahlbetrag                           18,55 €
+
+Bestellinformationen
+Bestelldatum                                30 November 2026
+Bestellnummer                               302-5485575-6866738
+
+Rechnungsdetails
+Beschreibung                                                                                     Menge               Stückpreis     USt. %       Stückpreis          Zwischensumme
+
+The Wine Guys - Rote Harmonie Geschenkset Alkoholfreier Wein &                                          1               17,87 €          7%            19,12 €                19,12 €
+Schokolade | Präsentbox mit DIVIN Pinot Noir 0,75l, Zartbitterschokolade
+72% und 82% Kakao, ideal als alkoholfreies Wein-Geschenk
+ASIN: B0GHZ3NGB1
+
+Versandkosten                                                                                                             0,00 €                        0,00 €                 0,00 €
+Seite 1 von 1
