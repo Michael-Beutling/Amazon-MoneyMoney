@@ -99,6 +99,13 @@ ausgegebene Bestellungen außerhalb des neuen Fensters nicht mehr aktualisiert.
 Die Bestellnummer steht unter Referenz, nicht in der Titelzeile. Käufe,
 Erstattungen und Rückgaben erscheinen als Umsätze.
 
+Bei Teilrückgaben (manche Artikel behalten, andere zurückgegeben) erscheinen
+standardmäßig nur die behaltenen Artikel: Der zurückgegebene Artikel wird nicht
+als Kauf gebucht und seine Erstattung nicht zusätzlich gutgeschrieben;
+einbehaltene Rücksendekosten erscheinen als eigene Zeile. Mit
+`keepStorno=true` erscheinen Kauf und Erstattung dagegen getrennt
+(siehe [Konto-Notizen](#konto-notizen)).
+
 Versandkosten, die Amazon (zum Beispiel über Prime) übernimmt, werden
 unterdrückt, wenn eine negative Gutschein- oder Aktionsgutschrift einer
 positiven Versandposition derselben Bestellung betragsgleich entspricht (netto
@@ -247,9 +254,6 @@ mehrfach aktualisieren, bis der Hinweis zum Erstimport verschwindet. Die ganze
 Bestellhistorie wird neu gelesen; vorhandene Umsätze bleiben, gelöschte können
 wiederkommen. Zu Sammelbuchungen siehe [Buchungsarten](#buchungsarten).
 
-`resyncDeletedTransactions` korrigiert solche Titel nicht: Es sendet nur die
-bereits gespeicherten Texte erneut.
-
 ## Falsche Beträge oder Texte korrigieren
 
 Eine Aktualisierung ändert bereits gebuchte Beträge und Texte nicht. Werden
@@ -296,7 +300,7 @@ eingetragen sind. Leere Werte behalten den Standard. Einzig erlaubter Alias:
 | `resetCache` | leer | Import-Cache löschen und Historie neu aufbauen. Nur bei neuem, nichtleerem Wert. Löscht keine Umsätze in MoneyMoney. |
 | `blacklistOrders` | leer | Bestellnummern (kommagetrennt), die nicht als Umsätze ausgegeben werden. |
 | `rescanOrder` | leer | Eine bekannte Bestellnummer, deren Details bei jedem Abruf neu geladen werden. Danach leeren. |
-| `keepStorno` | `false` | Nur `true`: Buchung und Gegenbuchung bei voller Erstattung oder Storno behalten. |
+| `keepStorno` | `false` | Standard: zurückgegebene Artikel erscheinen nicht als Käufe (Teilrückgabe: nur behaltene Artikel). Nur `true`: Käufe und Erstattungen getrennt behalten, auch bei voller Rückgabe. |
 | `nameMaxLength` | `0` | Maximale Titellänge in Zeichen. `0` = unbegrenzt. |
 | `resyncDeletedTransactions` | leer | Gespeicherte Umsätze dieses Kontos erneut anbieten. Je Wiederholung neuer, nichtleerer Wert. |
 | `ledgerMode` | `normal` | Buchungsart. Siehe [Buchungsarten](#buchungsarten). |
@@ -330,8 +334,8 @@ Keine MoneyMoney-Logdateien anhängen; Details gehören ins Bug-Formular.
 
 ## Haftung
 
-Keine. Wenn das Skript täglich zehn Tonnen Hundefutter bestellt, ist das dein
-Problem.
+Keine Haftung für Schäden durch fehlerhafte oder unvollständige Buchungen.
+Umsätze vor der Übernahme in die Buchführung prüfen.
 
 ## Lizenz
 
