@@ -427,4 +427,89 @@ do
   assert(math.abs(sumAmounts(ctx.transactions)) < 0.001, "all periods net to zero")
 end
 
+------------------------------------------------------------------ NICHT BELASTET (personal wording)
+print("== whole-order cancel with 'nicht belastet' wording stays unbilled ==")
+do
+  -- Real-page shape (028-4515919-3271503, log 2026-12-23): shipmentStatus
+  -- before the item grid, no summary rows, personal wording instead of
+  -- "nicht in Rechnung gestellt".
+  local html = [[
+<div id="orderDetails">
+  <div data-component="orderDate">22. Juni 2026</div>
+  <div data-component="shipmentsLeftGrid">
+    <div data-component="shipmentStatus">
+      <h4 class="od-status-message"><span>Storniert</span></h4>
+      <div class="od-status-message">Deine Artikel wurden storniert. Für diese Artikel wurdest du nicht belastet. Prüfe die Bestellübersicht, um den aktualisierten Stand zu sehen.</div>
+    </div>
+  </div>
+  <div class="a-fixed-left-grid-inner">
+    <div data-component="purchasedItemsRightGrid">
+      <div data-component="itemTitle">Artikel Y</div>
+      <div data-component="unitPrice"><span class="a-offscreen">EUR 42,99</span></div>
+    </div>
+  </div>
+</div>
+]]
+  local order = parseHtml(html, "303-nicht-belastet-whole")
+  assert(order.unbilledCancel == true,
+    "whole-order cancel with 'nicht belastet' wording must be flagged unbilled, got "
+      .. tostring(order.unbilledCancel))
+  local txs = emitOrder(order)
+  assert(#txs == 0, "unbilled cancelled order emits nothing by default, got " .. names(txs))
+
+  setKeepStorno(true)
+  order.emittedAccounts = nil
+  local kept = emitOrder(order)
+  setKeepStorno(false)
+  assert(findByName(kept, "Artikel Y") ~= nil, "keepStorno shows the unbilled item")
+  assert(findByName(kept, "Storno") ~= nil,
+    "keepStorno offsets the unbilled item with a Storno line, got " .. names(kept))
+  assert(math.abs(sumAmounts(kept)) < 0.001,
+    "keepStorno whole-order unbilled nets to 0, got " .. names(kept))
+end
+
+print("== partial cancel with 'nicht belastet' wording excludes only that item ==")
+do
+  local html = [[
+<div id="orderDetails">
+  <div data-component="orderDate">22. Juli 2026</div>
+  <div class="a-fixed-left-grid-inner">
+    <div data-component="purchasedItemsRightGrid">
+      <div data-component="itemTitle">Artikel A</div>
+      <div data-component="unitPrice"><span class="a-offscreen">EUR 10,00</span></div>
+    </div>
+    <div data-component="shipmentStatus"><h4 class="od-status-message"><span>Zugestellt</span></h4></div>
+  </div>
+  <div class="a-fixed-left-grid-inner">
+    <div data-component="purchasedItemsRightGrid">
+      <div data-component="itemTitle">Artikel B</div>
+      <div data-component="unitPrice"><span class="a-offscreen">EUR 5,00</span></div>
+    </div>
+    <div data-component="shipmentStatus">
+      <h4 class="od-status-message"><span>Storniert</span></h4>
+      <div class="od-status-message">Dieser Artikel wurde storniert. Für diesen Artikel wurdest du nicht belastet.</div>
+    </div>
+  </div>
+  <div class="od-line-item-row">
+    <span class="od-line-item-row-label">Versandkosten:</span>
+    <span class="od-line-item-row-content">EUR 4,99</span>
+  </div>
+  <div class="od-line-item-row">
+    <span class="od-line-item-row-label a-text-bold">Gesamtsumme:</span>
+    <span class="od-line-item-row-content a-text-bold">EUR 14,99</span>
+  </div>
+</div>
+]]
+  local order = parseHtml(html, "303-partial-nicht-belastet")
+  assert(order.unbilledCancel ~= true,
+    "partial cancel with 'nicht belastet' must not flag the whole order unbilled")
+  assert(type(order.cancelledPositions) == "table" and #order.cancelledPositions == 1,
+    "cancelled item must be recorded separately, got " .. tostring(#(order.cancelledPositions or {})))
+  local txs = emitOrder(order)
+  assert(findByName(txs, "Artikel A") ~= nil, "billed item stays booked, got " .. names(txs))
+  assert(findByName(txs, "Artikel B") == nil, "cancelled item is not emitted, got " .. names(txs))
+  assert(math.abs(sumAmounts(txs) - (-14.99)) < 0.001,
+    "default emit nets to billed total -14,99, got " .. names(txs))
+end
+
 print("test_cancelled_item_and_summary_grossup OK")

@@ -1291,7 +1291,7 @@ end
 local baseurl='https://www'..const.domain
 
 -- NOTE: version must be a Lua number (no letters).
-WebBanking{version  = 2.25,
+WebBanking{version  = 2.26,
   url         = baseurl,
   services    = const.services,
   description = const.description}
@@ -3107,6 +3107,32 @@ local function collectElementTexts(texts, containerSet, expr)
   end)
 end
 
+--- Phrases proving a cancellation was never billed (SSOT for the status
+-- banner, the cancelled stub and per-item blocks). Personal pages say
+-- "nicht belastet" where business pages say "nicht in Rechnung gestellt"
+-- (proven page 028-4515919-3271503; reported 303-8830997-9895501);
+-- 'not charged' also covers
+-- 'was not charged' / 'were not charged'.
+local unbilledCancelPhrases = {
+  'nicht in Rechnung',
+  'nicht belastet',
+  'not billed',
+  'not charged',
+}
+
+--- True when text contains a not-billed phrase.
+function hasUnbilledCancelPhrase(text)
+  if type(text) ~= 'string' then
+    return false
+  end
+  for _, phrase in ipairs(unbilledCancelPhrases) do
+    if text:find(phrase, 1, true) ~= nil then
+      return true
+    end
+  end
+  return false
+end
+
 --- @function isUnbilledCancellation
 -- Amazon: Storniert and explicitly not billed. The banner heading and the
 -- "not billed" sentence sit in separate leaf elements (heading span plus
@@ -3127,9 +3153,7 @@ function isUnbilledCancellation(orderDetails)
   if text:find('Storniert') == nil and text:find('Cancelled') == nil then
     return false
   end
-  return text:find('nicht in Rechnung') ~= nil
-    or text:find('not billed') ~= nil
-    or text:find('was not charged') ~= nil
+  return hasUnbilledCancelPhrase(text)
 end
 
 --- True when a data-component node exists under the order-details root.
@@ -3214,11 +3238,7 @@ end
 
 --- True when cancelled stub text says the cancel was not billed.
 function cancelledStubLooksUnbilled(orderDetails)
-  return orderDetailsTextContainsAny(orderDetails, {
-    'nicht in Rechnung',
-    'not billed',
-    'was not charged',
-  })
+  return hasUnbilledCancelPhrase(orderDetailsNodeText(orderDetails))
 end
 
 --- Complete cancelled SSR stub so harvest does not loop; unbilled only when stated.
@@ -3630,10 +3650,7 @@ function itemBlockTextIsUnbilledCancel(blockText)
       and blockText:find('Canceled', 1, true) == nil then
     return false
   end
-  return blockText:find('nicht in Rechnung', 1, true) ~= nil
-    or blockText:find('was not charged', 1, true) ~= nil
-    or blockText:find('not billed', 1, true) ~= nil
-    or blockText:find('not charged', 1, true) ~= nil
+  return hasUnbilledCancelPhrase(blockText)
 end
 
 function isUnbilledCancelledItemRow(item)

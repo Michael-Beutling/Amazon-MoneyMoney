@@ -30,6 +30,8 @@ local targets = {
   "isCancelledOrderDetailsStub",
   "collectElementTexts",
   "isUnbilledCancellation",
+  "hasUnbilledCancelPhrase",
+  "itemBlockTextIsUnbilledCancel",
   "isUnloadableOrderDetailsPage",
   "cancelledStubLooksUnbilled",
   "completeCancelledOrderDetailsStub",
