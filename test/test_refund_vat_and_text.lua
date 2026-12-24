@@ -362,4 +362,41 @@ do
     "unattributable refund keeps the order-code text, got " .. names(txs))
 end
 
+print("== digital order: Gesamterstattungsbetrag row books the full refund (D01-3152448-3202205) ==")
+do
+  setKeepStorno(false)
+  local order = parseOrder("D01-3152448-3202205",
+    '<h4>Rücksendung abgeschlossen</h4>'
+      .. itemBlock("Dune: Part Two (Bonus X-Ray Version)", "17,99", false),
+    summaryRow("Artikel-Zwischensumme:", "15,12")
+      .. summaryRow("Gesamtbetrag vor Steuern:", "15,12")
+      .. summaryRow("MwSt:", "2,87")
+      .. summaryRow("Gesamtbetrag für diese Bestellung:", "17,99")
+      .. summaryRow("Gesamterstattungsbetrag:", "17,99"))
+  assert(order.orderTotal == 1799,
+    "digital gross total row must anchor orderTotal, got " .. tostring(order.orderTotal))
+  assert(order.explicitRefundRow == true,
+    "digital Gesamterstattungsbetrag row must count as explicit refund")
+  local txs = emitOrder(order)
+  assert(#txs == 0,
+    "normal mode drops the zero-net full digital return pair, got " .. names(txs))
+  setKeepStorno(true)
+  local keptOrder = parseOrder("D01-3152448-3202205-kept",
+    '<h4>Rücksendung abgeschlossen</h4>'
+      .. itemBlock("Dune: Part Two (Bonus X-Ray Version)", "17,99", false),
+    summaryRow("Artikel-Zwischensumme:", "15,12")
+      .. summaryRow("Gesamtbetrag vor Steuern:", "15,12")
+      .. summaryRow("MwSt:", "2,87")
+      .. summaryRow("Gesamtbetrag für diese Bestellung:", "17,99")
+      .. summaryRow("Gesamterstattungsbetrag:", "17,99"))
+  local kept = emitOrder(keptOrder)
+  setKeepStorno(false)
+  local purchase = findTx(kept, "Dune: Part Two (Bonus X-Ray Version)", false)
+  local refund = findTx(kept, "Dune: Part Two (Bonus X-Ray Version)", true)
+  assert(purchase ~= nil and math.abs(purchase.amount + 17.99) < 0.001,
+    "keepStorno shows the digital purchase gross, got " .. names(kept))
+  assert(refund ~= nil and math.abs(refund.amount - 17.99) < 0.001,
+    "keepStorno shows the digital refund gross with item title, got " .. names(kept))
+end
+
 print("test_refund_vat_and_text OK")

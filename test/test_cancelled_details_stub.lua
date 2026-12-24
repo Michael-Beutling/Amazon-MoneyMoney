@@ -67,6 +67,28 @@ assert(env.getOrderDetails(cancelledUnbilled) == true)
 assert(cancelledUnbilled.unbilledCancel == true,
   "cancelled stub with unbilled wording must set unbilledCancel")
 
+local cancelledBelastetHtml = [[
+<html><body>
+  <div id="orderDetails" class="a-section dynamic-width">
+    <div data-component="cancelledOrderBanner">
+      <h4>Diese Bestellung wurde storniert. Für diese Artikel wurdest du nicht belastet.</h4>
+    </div>
+  </div>
+</body></html>
+]]
+env.connectShopWithCheck = function()
+  return mm.HTML(cancelledBelastetHtml)
+end
+local cancelledBelastet = {
+  orderCode = "303-0000000-0000001",
+  detailsDate = 0,
+  bookingDate = env.invalidDate or 1e99,
+  detailsUrl = "/your-orders/order-details?orderID=303-0000000-0000001",
+}
+assert(env.getOrderDetails(cancelledBelastet) == true)
+assert(cancelledBelastet.unbilledCancel == true,
+  "cancelled stub with 'nicht belastet' wording must set unbilledCancel")
+
 local errorHtml = [[
 <html><body>
   <div id="orderDetails">

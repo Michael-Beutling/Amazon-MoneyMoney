@@ -176,6 +176,113 @@ do
     "keepStorno whole-order unbilled nets to 0 incl. shipping, got " .. names(kept))
 end
 
+print("== #36 order-level cancel banner outside the item grid (306-2348144) ==")
+do
+  local html = [[
+<div id="orderDetails">
+  <div data-component="orderDate">17. Juli 2018</div>
+  <div class="a-fixed-right-grid-col a-col-left">
+    <div data-component="shipmentStatus">
+      <div class="a-row">
+        <div class="a-section">
+          <div class="a-row od-status-message"><span>Storniert</span></div>
+          <span>Deine Bestellung wurde storniert. Diese Bestellung wurde dir nicht in Rechnung gestellt.</span>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div class="a-fixed-left-grid-inner">
+    <div data-component="purchasedItemsRightGrid">
+      <div data-component="itemTitle">Crucial MX500 1TB Internes SSD</div>
+      <div data-component="unitPrice"><span class="a-offscreen">EUR 189,23</span></div>
+    </div>
+  </div>
+  <div class="od-line-item-row">
+    <span class="od-line-item-row-label a-text-bold">Gesamtsumme:</span>
+    <span class="od-line-item-row-content a-text-bold">EUR 189,23</span>
+  </div>
+</div>
+]]
+  local order = parseHtml(html, "306-2348144-6009139")
+  assert(order.unbilledCancel == true,
+    "order-level cancel banner must flag the whole order unbilled, got " .. tostring(order.unbilledCancel))
+  local txs = emitOrder(order)
+  assert(#txs == 0, "unbilled cancelled order emits nothing by default, got " .. names(txs))
+end
+
+print("== #36 cancel banner without shipmentStatus component ==")
+do
+  local html = [[
+<div id="orderDetails">
+  <div data-component="orderDate">17. Juli 2018</div>
+  <div class="a-section">
+    <div class="a-row od-status-message"><span>Storniert</span></div>
+    <span>Deine Bestellung wurde storniert. Diese Bestellung wurde dir nicht in Rechnung gestellt.</span>
+  </div>
+  <div class="a-fixed-left-grid-inner">
+    <div data-component="purchasedItemsRightGrid">
+      <div data-component="itemTitle">Crucial MX500 1TB Internes SSD</div>
+      <div data-component="unitPrice"><span class="a-offscreen">EUR 189,23</span></div>
+    </div>
+  </div>
+  <div class="od-line-item-row">
+    <span class="od-line-item-row-label a-text-bold">Gesamtsumme:</span>
+    <span class="od-line-item-row-content a-text-bold">EUR 189,23</span>
+  </div>
+</div>
+]]
+  local order = parseHtml(html, "306-2348144-banner-only")
+  assert(order.unbilledCancel == true,
+    "cancel banner in od-status-message must flag the whole order unbilled, got "
+      .. tostring(order.unbilledCancel))
+  local txs = emitOrder(order)
+  assert(#txs == 0, "unbilled cancelled order emits nothing by default, got " .. names(txs))
+end
+
+print("== #36 whole-order cancel without summary rows (305-2781579) ==")
+do
+  local html = [[
+<div id="orderDetails">
+  <div data-component="orderDate">10. Juli 2025</div>
+  <div class="a-fixed-right-grid-col a-col-left">
+    <div data-component="shipmentStatus">
+      <div class="a-row">
+        <h4 class="od-status-message"><span>Storniert</span></h4>
+        <div class="a-section">
+          <div class="a-row"><span>Deine Bestellung wurde storniert. Diese Bestellung wurde dir nicht in Rechnung gestellt.</span></div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div class="a-fixed-left-grid-inner">
+    <div data-component="purchasedItemsRightGrid">
+      <div data-component="itemTitle">Zwilling Messerblock</div>
+      <div data-component="unitPrice"><span class="a-offscreen">EUR 163,80</span></div>
+    </div>
+  </div>
+  <div class="a-fixed-left-grid-inner">
+    <div data-component="purchasedItemsRightGrid">
+      <div data-component="itemTitle">Princess Master Juicer</div>
+      <div data-component="unitPrice"><span class="a-offscreen">EUR 38,34</span></div>
+    </div>
+  </div>
+  <div class="a-fixed-left-grid-inner">
+    <div data-component="purchasedItemsRightGrid">
+      <div data-component="itemTitle">Fritz!Repeater 1200 AX</div>
+      <div data-component="unitPrice"><span class="a-offscreen">EUR 123,48</span></div>
+    </div>
+  </div>
+</div>
+]]
+  local order = parseHtml(html, "305-2781579-5966764")
+  assert(#order.orderPositions == 3,
+    "grid positions must be parsed even without summary rows, got " .. #order.orderPositions)
+  assert(order.unbilledCancel == true,
+    "whole-order cancel banner must flag the order unbilled, got " .. tostring(order.unbilledCancel))
+  local txs = emitOrder(order)
+  assert(#txs == 0, "unbilled cancelled order emits nothing by default, got " .. names(txs))
+end
+
 ------------------------------------------------------------------ #5 MULTI SHIPPING VAT
 print("== #5 shipping VAT gross-up across two shipping rows ==")
 do
@@ -318,6 +425,91 @@ do
   assert(febContra ~= nil and math.abs(febContra + 10) < 0.001,
     "February collective offsets the refund, got " .. tostring(febContra))
   assert(math.abs(sumAmounts(ctx.transactions)) < 0.001, "all periods net to zero")
+end
+
+------------------------------------------------------------------ NICHT BELASTET (personal wording)
+print("== whole-order cancel with 'nicht belastet' wording stays unbilled ==")
+do
+  -- Real-page shape (028-4515919-3271503, log 2026-12-23): shipmentStatus
+  -- before the item grid, no summary rows, personal wording instead of
+  -- "nicht in Rechnung gestellt".
+  local html = [[
+<div id="orderDetails">
+  <div data-component="orderDate">22. Juni 2026</div>
+  <div data-component="shipmentsLeftGrid">
+    <div data-component="shipmentStatus">
+      <h4 class="od-status-message"><span>Storniert</span></h4>
+      <div class="od-status-message">Deine Artikel wurden storniert. Für diese Artikel wurdest du nicht belastet. Prüfe die Bestellübersicht, um den aktualisierten Stand zu sehen.</div>
+    </div>
+  </div>
+  <div class="a-fixed-left-grid-inner">
+    <div data-component="purchasedItemsRightGrid">
+      <div data-component="itemTitle">Artikel Y</div>
+      <div data-component="unitPrice"><span class="a-offscreen">EUR 42,99</span></div>
+    </div>
+  </div>
+</div>
+]]
+  local order = parseHtml(html, "303-nicht-belastet-whole")
+  assert(order.unbilledCancel == true,
+    "whole-order cancel with 'nicht belastet' wording must be flagged unbilled, got "
+      .. tostring(order.unbilledCancel))
+  local txs = emitOrder(order)
+  assert(#txs == 0, "unbilled cancelled order emits nothing by default, got " .. names(txs))
+
+  setKeepStorno(true)
+  order.emittedAccounts = nil
+  local kept = emitOrder(order)
+  setKeepStorno(false)
+  assert(findByName(kept, "Artikel Y") ~= nil, "keepStorno shows the unbilled item")
+  assert(findByName(kept, "Storno") ~= nil,
+    "keepStorno offsets the unbilled item with a Storno line, got " .. names(kept))
+  assert(math.abs(sumAmounts(kept)) < 0.001,
+    "keepStorno whole-order unbilled nets to 0, got " .. names(kept))
+end
+
+print("== partial cancel with 'nicht belastet' wording excludes only that item ==")
+do
+  local html = [[
+<div id="orderDetails">
+  <div data-component="orderDate">22. Juli 2026</div>
+  <div class="a-fixed-left-grid-inner">
+    <div data-component="purchasedItemsRightGrid">
+      <div data-component="itemTitle">Artikel A</div>
+      <div data-component="unitPrice"><span class="a-offscreen">EUR 10,00</span></div>
+    </div>
+    <div data-component="shipmentStatus"><h4 class="od-status-message"><span>Zugestellt</span></h4></div>
+  </div>
+  <div class="a-fixed-left-grid-inner">
+    <div data-component="purchasedItemsRightGrid">
+      <div data-component="itemTitle">Artikel B</div>
+      <div data-component="unitPrice"><span class="a-offscreen">EUR 5,00</span></div>
+    </div>
+    <div data-component="shipmentStatus">
+      <h4 class="od-status-message"><span>Storniert</span></h4>
+      <div class="od-status-message">Dieser Artikel wurde storniert. Für diesen Artikel wurdest du nicht belastet.</div>
+    </div>
+  </div>
+  <div class="od-line-item-row">
+    <span class="od-line-item-row-label">Versandkosten:</span>
+    <span class="od-line-item-row-content">EUR 4,99</span>
+  </div>
+  <div class="od-line-item-row">
+    <span class="od-line-item-row-label a-text-bold">Gesamtsumme:</span>
+    <span class="od-line-item-row-content a-text-bold">EUR 14,99</span>
+  </div>
+</div>
+]]
+  local order = parseHtml(html, "303-partial-nicht-belastet")
+  assert(order.unbilledCancel ~= true,
+    "partial cancel with 'nicht belastet' must not flag the whole order unbilled")
+  assert(type(order.cancelledPositions) == "table" and #order.cancelledPositions == 1,
+    "cancelled item must be recorded separately, got " .. tostring(#(order.cancelledPositions or {})))
+  local txs = emitOrder(order)
+  assert(findByName(txs, "Artikel A") ~= nil, "billed item stays booked, got " .. names(txs))
+  assert(findByName(txs, "Artikel B") == nil, "cancelled item is not emitted, got " .. names(txs))
+  assert(math.abs(sumAmounts(txs) - (-14.99)) < 0.001,
+    "default emit nets to billed total -14,99, got " .. names(txs))
 end
 
 print("test_cancelled_item_and_summary_grossup OK")

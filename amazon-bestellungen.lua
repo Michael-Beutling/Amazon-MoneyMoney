@@ -1291,7 +1291,7 @@ end
 local baseurl='https://www'..const.domain
 
 -- NOTE: version must be a Lua number (no letters).
-WebBanking{version  = 2.22,
+WebBanking{version  = 2.29,
   url         = baseurl,
   services    = const.services,
   description = const.description}
@@ -2456,7 +2456,10 @@ function purchasePositionsCents(order)
   if type(order) ~= 'table' then
     return 0
   end
-  return positionsCents(order.orderPositions)
+  -- All purchased positions: kept items plus returned ones (the parser
+  -- splits them). Comparing returned gross against kept-only would treat
+  -- a partial return pricier than the kept items as a full return.
+  return positionsCents(order.orderPositions) + returnedPositionsCents(order)
 end
 
 --- Return/refund activity on the order (details page or returned items).
@@ -2490,11 +2493,12 @@ function orderDetailsHasReturnActivity(orderDetails)
   ):length() > 0 then
     return true
   end
-  if orderDetails:xpath('.//*[contains(.,"Rücksendung") or contains(.,"Erstattung")]'):length() > 0 then
+  if orderDetails:xpath('.//*[contains(.,"Rücksendung") or contains(.,"Erstattung")'
+      .. ' or contains(.,"erstattung")]'):length() > 0 then
     return true
   end
   if orderDetails:xpath(
-    './/div[contains(@class,"od-line-item-row")][.//*[contains(@class,"od-line-item-row-label")][contains(.,"Erstattung")]]'
+    './/div[contains(@class,"od-line-item-row")][.//*[contains(@class,"od-line-item-row-label")][contains(.,"Erstattung") or contains(.,"erstattung")]]'
   ):length() > 0 then
     return true
   end
@@ -3047,7 +3051,7 @@ function summaryLabelKind(name)
   if name == '' then
     return 'skip'
   end
-  if name:find('Erstattung') then
+  if name:lower():find('erstattung',1,true) then
     return 'skip'
   end
   if name:find('Gesamtsumme') or name:find('Grand Total') then
@@ -3091,19 +3095,68 @@ function signedSummaryAmount(priceText, kind)
   return cents
 end
 
---- @function isUnbilledCancellation
--- Amazon: Storniert and explicitly not billed.
-function isUnbilledCancellation(orderDetails)
-  local status=trim(orderDetails:xpath('.//*[@data-component="shipmentStatus"]'):text())
-  if status == '' then
-    status=trim(orderDetails:xpath('.//*[contains(@class,"od-status-message")]'):text())
-  end
-  if status:find('Storniert') == nil and status:find('Cancelled') == nil then
+--- Appends the trimmed text of every element matched by expr below a
+--- container. MoneyMoney's node text does not concatenate a subtree, so
+--- the leaf-element texts are gathered individually.
+-- @param #table texts accumulator
+-- @param #table containerSet
+-- @param string expr
+local function collectElementTexts(texts, containerSet, expr)
+  containerSet:xpath(expr):each(function(_,node)
+    local t=trim(node:text())
+    if t ~= '' then
+      texts[#texts+1]=t
+    end
+  end)
+end
+
+--- Phrases proving a cancellation was never billed (SSOT for the status
+-- banner, the cancelled stub and per-item blocks). Personal pages say
+-- "nicht belastet" where business pages say "nicht in Rechnung gestellt"
+-- (proven page 028-4515919-3271503; reported 303-8830997-9895501);
+-- 'not charged' also covers
+-- 'was not charged' / 'were not charged'.
+local unbilledCancelPhrases = {
+  'nicht in Rechnung',
+  'nicht belastet',
+  'not billed',
+  'not charged',
+}
+
+--- True when text contains a not-billed phrase.
+function hasUnbilledCancelPhrase(text)
+  if type(text) ~= 'string' then
     return false
   end
-  return status:find('nicht in Rechnung') ~= nil
-    or status:find('not billed') ~= nil
-    or status:find('was not charged') ~= nil
+  for _, phrase in ipairs(unbilledCancelPhrases) do
+    if text:find(phrase, 1, true) ~= nil then
+      return true
+    end
+  end
+  return false
+end
+
+--- @function isUnbilledCancellation
+-- Amazon: Storniert and explicitly not billed. The banner heading and the
+-- "not billed" sentence sit in separate leaf elements (heading span plus
+-- sentence span), and MoneyMoney's node text does not concatenate a whole
+-- subtree, so collect the text of the individual elements in the status
+-- and banner area instead of relying on one node's text() or on
+-- contains(., ...) subtree matching.
+function isUnbilledCancellation(orderDetails)
+  local parts={}
+  local statusSet=orderDetails:xpath('.//*[@data-component="shipmentStatus"]')
+  if statusSet:length() > 0 then
+    collectElementTexts(parts,statusSet,'.//*')
+  end
+  orderDetails:xpath('.//*[contains(@class,"od-status-message")]'):each(function(_,node)
+    collectElementTexts(parts,node:xpath('ancestor::div[1]'),'.//*')
+  end)
+  local text=table.concat(parts,' ')
+  if text:find('Storniert') == nil and text:find('Cancelled') == nil then
+    return false
+  end
+  return hasUnbilledCancelPhrase(text)
 end
 
 --- True when a data-component node exists under the order-details root.
@@ -3188,11 +3241,7 @@ end
 
 --- True when cancelled stub text says the cancel was not billed.
 function cancelledStubLooksUnbilled(orderDetails)
-  return orderDetailsTextContainsAny(orderDetails, {
-    'nicht in Rechnung',
-    'not billed',
-    'was not charged',
-  })
+  return hasUnbilledCancelPhrase(orderDetailsNodeText(orderDetails))
 end
 
 --- Complete cancelled SSR stub so harvest does not loop; unbilled only when stated.
@@ -3265,17 +3314,29 @@ function debugSummaryRow(name, kind, outcome, amount)
     "outcome", outcome, "amountCents", amount or "none")
 end
 
---- True when the summary carries an explicit refund-total row (#5). Then
+--- @function forEachExplicitRefundRow
+-- Calls fn(amountCents) for every summary row labelled as refund total
+-- ("Summe der Erstattung"); amountCents is invalidPrice when unparseable.
+function forEachExplicitRefundRow(orderDetails,fn)
+  if type(fn) ~= 'function' then
+    return
+  end
+  orderDetails:xpath('.//div[contains(@class,"od-line-item-row")][.//*[contains(@class,"od-line-item-row-label")]]'):each(function(index,row)
+    local label=row:xpath('.//*[contains(@class,"od-line-item-row-label")]'):text()
+    if label:lower():find("erstattung",1,true) then
+      fn(getPrice(row:xpath('.//*[contains(@class,"od-line-item-row-content")]'):text()))
+    end
+  end)
+end
+
+-- True when the summary carries an explicit refund-total row (#5). Then
 -- promotion credits (Werbeaktion/Rabatt) are genuine purchase discounts.
 -- "Gutschein eingelöst" rows stay return credits: on return pages they
 -- settle retained amounts instead of discounting the purchase.
 function orderDetailsHasExplicitRefundRow(orderDetails)
   local found=false
-  orderDetails:xpath('.//div[contains(@class,"od-line-item-row")][.//*[contains(@class,"od-line-item-row-label")]]'):each(function(index,row)
-    local label=row:xpath('.//*[contains(@class,"od-line-item-row-label")]'):text()
-    if label:find("Erstattung") then
-      found=true
-    end
+  forEachExplicitRefundRow(orderDetails,function(amount)
+    found=true
   end)
   return found
 end
@@ -3430,6 +3491,12 @@ local function bookableRows(extras, paired, dropPairs)
   return rows
 end
 
+--- @function vatCents
+-- Statutory VAT on a net amount in cents, rounded to the nearest cent.
+function vatCents(netCents,percent)
+  return math.floor((netCents*percent+50)/100)
+end
+
 --- @function grossUpShippingToTotal
 -- The summary lists shipping net, but the order total includes its VAT. The leftover
 -- (total minus items minus extras) is booked on the shipping row only if it equals a
@@ -3465,7 +3532,7 @@ function grossUpShippingToTotal(extras, leftover)
     local vatByIndex={}
     local totalVat=0
     for _,index in ipairs(shippingIndices) do
-      local vat=math.floor((extras[index].amount*percent+50)/100)
+      local vat=vatCents(extras[index].amount,percent)
       vatByIndex[index]=vat
       totalVat=totalVat+vat
     end
@@ -3496,7 +3563,7 @@ function grossUpRefundToGross(order, amountCents)
   end
   local references={effectiveReturnedCents(order), billedOrderCents(order)}
   for _,percent in ipairs(statutoryVatPercents) do
-    local grossed=math.floor((amount*(100+percent)+50)/100)
+    local grossed=amount+vatCents(amount,percent)
     for _,reference in ipairs(references) do
       if reference > 0 and math.abs(grossed-reference) <= 1 then
         return grossed
@@ -3562,8 +3629,12 @@ function getTotalsFromDetails(orderDetails)
   orderDetails:xpath('.//div[contains(@class,"od-line-item-row")]'):each(function(index,row)
     local label=row:xpath('.//*[contains(@class,"od-line-item-row-label")]'):text()
     local value=getPrice(row:xpath('.//*[contains(@class,"od-line-item-row-content")]'):text())
-    if value ~= invalidPrice and not label:find("Erstattung") then
-      if label:find("Gesamtsumme") or label:find("Grand Total") then
+    if value ~= invalidPrice and not label:lower():find("erstattung",1,true) then
+      -- Digital pages label the gross total "Gesamtbetrag für diese
+      -- Bestellung"; match it without the umlaut so page encoding cannot
+      -- break the anchor ("Gesamtbetrag vor Steuern" stays excluded).
+      if label:find("Gesamtsumme") or label:find("Grand Total")
+          or (label:find("Gesamtbetrag f",1,true) and label:find("diese Bestellung",1,true)) then
         labelTotal=value
       end
       if row:xpath('.//*[contains(@class,"a-text-bold")]'):length() > 0 then
@@ -3600,10 +3671,7 @@ function itemBlockTextIsUnbilledCancel(blockText)
       and blockText:find('Canceled', 1, true) == nil then
     return false
   end
-  return blockText:find('nicht in Rechnung', 1, true) ~= nil
-    or blockText:find('was not charged', 1, true) ~= nil
-    or blockText:find('not billed', 1, true) ~= nil
-    or blockText:find('not charged', 1, true) ~= nil
+  return hasUnbilledCancelPhrase(blockText)
 end
 
 function isUnbilledCancelledItemRow(item)
@@ -3616,7 +3684,8 @@ function isUnbilledCancelledItemRow(item)
 end
 
 --- @function isReturnedOrderItemRow
--- Returned items keep a return-status link; refund is booked via getRefundFromDetails.
+-- Returned items keep a return-status link (older layout) or a pop link with
+-- returnUnitMappingId (current layout); refund is booked via getRefundFromDetails.
 function isReturnedOrderItemRow(item)
   if item == nil then
     return false
@@ -3625,14 +3694,44 @@ function isReturnedOrderItemRow(item)
   if grid == nil then
     return false
   end
-  -- Only a return-status link marks this item as returned; the generic
-  -- "Rückgabe oder Widerruf" eligibility CTA does not (see orderDetailsHasReturnActivity).
+  -- Only a return-status link or a returnUnitMappingId pop link marks this
+  -- item as returned; the generic "Rückgabe oder Widerruf" eligibility CTA
+  -- (pop link without mapping) does not (see orderDetailsHasReturnActivity).
   if grid:xpath(
-    './/a[contains(@href,"returns/status") or contains(@href,"return-status")]'
+    './/a[contains(@href,"returns/status") or contains(@href,"return-status") or contains(@href,"returnUnitMappingId")]'
   ):length() > 0 then
     return true
   end
   return grid:xpath('.//a[contains(.,"Rücksendung") or contains(.,"Erstattung")]'):length() > 0
+end
+
+--- @function positionReturnEligibilityEmpty
+-- True when the item's return-eligibility block exists but carries no text:
+-- the return window sentence is gone because the item was returned
+-- (business pages have no pop links to signal this instead).
+function positionReturnEligibilityEmpty(item)
+  local elig=item:xpath('.//*[@data-component="itemReturnEligibility"]')
+  if elig:length() == 0 then
+    return false
+  end
+  local windowText=false
+  elig:xpath('.//span'):each(function(index,span)
+    if trim(span:text()) ~= '' then
+      windowText=true
+    end
+  end)
+  return not windowText
+end
+
+--- @function positionShipmentReturnPrep
+-- True when this item's shipment (a-fixed-right-grid-inner) carries the
+-- return-status prep link in its shipmentConnections: the shipment-scoped
+-- return signal (the item itself may be one of several in the shipment).
+function positionShipmentReturnPrep(item)
+  return item:xpath(
+    'ancestor::div[contains(concat(" ",normalize-space(@class)," ")," a-fixed-right-grid-inner ")][1]'
+      .. '//div[@data-component="shipmentConnections"]//a[contains(@href,"returns/prep")]'
+  ):length() > 0
 end
 
 --- @function getPositionsFromDetails
@@ -3666,6 +3765,12 @@ function getPositionsFromDetails(orderDetails,order)
       return
     end
     local position={purpose=purpose,amount=amount == invalidPrice and 0 or amount,qty=qty}
+    if positionReturnEligibilityEmpty(item) then
+      position.returnEligibilityEmpty=true
+    end
+    if positionShipmentReturnPrep(item) then
+      position.shipmentReturnPrep=true
+    end
     if cancelled then
       table.insert(order.cancelledPositions,position)
     elseif isReturnedOrderItemRow(item) then
@@ -3774,21 +3879,163 @@ function getRefundFromDetails(orderDetails,order)
   if bookingDate == nil or bookingDate == invalidDate then
     error("Amazon: Bestelldatum für Erstattung fehlt oder ist ungültig.")
   end
-  orderDetails:xpath('.//div[contains(@class,"od-line-item-row")][.//*[contains(@class,"od-line-item-row-label")]]'):each(function(index,row)
-    local label=row:xpath('.//*[contains(@class,"od-line-item-row-label")]'):text()
-    if label:find("Erstattung") then
-      local amount=getPrice(row:xpath('.//*[contains(@class,"od-line-item-row-content")]'):text())
-      if amount ~= invalidPrice and amount > 0 then
-        order.explicitRefundRow=true
-        registerExplicitRefundTransaction(order, bookingDate, amount)
-        --debugBuffer.print("refund",order.orderCode,amount)
-      end
+  forEachExplicitRefundRow(orderDetails,function(amount)
+    if amount ~= invalidPrice and amount > 0 then
+      order.explicitRefundRow=true
+      registerExplicitRefundTransaction(order, bookingDate, amount)
+      --debugBuffer.print("refund",order.orderCode,amount)
     end
   end)
   if orderDetailsHasReturnActivity(orderDetails) then
     inferReturnRefundFromDetails(orderDetails, order, bookingDate)
   end
   return
+end
+
+--- @function eligibilityFallbackRefundCents
+-- Raw (pre-gross-up) sum of the explicit refund rows of this parse, or 0
+-- when the page carries no refund row.
+function eligibilityFallbackRefundCents(orderDetails)
+  local sum=0
+  forEachExplicitRefundRow(orderDetails,function(amount)
+    if amount ~= invalidPrice and amount > 0 then
+      sum=sum+amount
+    end
+  end)
+  return sum
+end
+
+--- @function restrictEligibilityPoolToPrepShipments
+-- When any candidate sits in a shipment carrying the return prep link,
+-- the returned items are in those shipments; other empty-eligibility
+-- items (expired windows) leave the pool. Without a prep candidate the
+-- pool stays unrestricted (pages without shipment containers).
+function restrictEligibilityPoolToPrepShipments(candidates)
+  local restricted={}
+  for _,candidate in ipairs(candidates) do
+    if candidate.position.shipmentReturnPrep == true then
+      table.insert(restricted,candidate)
+    end
+  end
+  if #restricted > 0 then
+    return restricted
+  end
+  return candidates
+end
+
+--- @function eligibilityFallbackCandidates
+-- Purchase positions whose return-eligibility block is present but empty,
+-- restricted to prep-link shipments when those exist. More than 16 pool
+-- candidates would make the subset search ambiguous-prone and expensive;
+-- the fallback then stays out.
+function eligibilityFallbackCandidates(order)
+  local candidates={}
+  for _,position in ipairs(order.orderPositions or {}) do
+    local gross=(tonumber(position.amount) or 0)*(tonumber(position.qty) or 0)
+    if position.returnEligibilityEmpty == true and gross > 0 then
+      table.insert(candidates,{position=position,gross=gross})
+    end
+  end
+  candidates=restrictEligibilityPoolToPrepShipments(candidates)
+  if #candidates == 0 or #candidates > 16 then
+    return nil
+  end
+  return candidates
+end
+
+--- @function eligibilitySubsetSums
+-- Gross sum per subset mask (bit i stands for candidate i), index mask+1.
+function eligibilitySubsetSums(candidates)
+  local sums={0}
+  for _,candidate in ipairs(candidates) do
+    local count=#sums
+    for j=1,count do
+      table.insert(sums,sums[j]+candidate.gross)
+    end
+  end
+  return sums
+end
+
+--- @function bestEligibilitySubset
+-- Subset whose gross is closest to the refund; nil on a tie (ambiguous).
+function bestEligibilitySubset(candidates,refundCents)
+  local sums=eligibilitySubsetSums(candidates)
+  local bestMask,bestDiff,tied=nil,nil,false
+  for mask=1,#sums-1 do
+    local diff=math.abs(sums[mask+1]-refundCents)
+    if bestDiff == nil or diff < bestDiff then
+      bestMask,bestDiff,tied=mask,diff,false
+    elseif diff == bestDiff then
+      tied=true
+    end
+  end
+  if tied then
+    return nil
+  end
+  return bestMask,sums[bestMask+1]
+end
+
+--- @function acceptedEligibilitySubset
+-- Best subset, accepted only when its gap to the refund is explained by
+-- the summary extras plus at most 4,90 EUR retained return costs.
+function acceptedEligibilitySubset(order,candidates,refundCents)
+  local total=tonumber(order.orderTotal)
+  if total == nil or total <= 0 then
+    return nil
+  end
+  local mask,gross=bestEligibilitySubset(candidates,refundCents)
+  local extrasMagnitude=math.abs(total-purchasePositionsCents(order))
+  if mask == nil or math.abs(gross-refundCents) > extrasMagnitude+490 then
+    return nil
+  end
+  return mask,gross
+end
+
+--- @function moveEligibilitySubsetToReturned
+-- Moves the masked candidate positions from purchases to returned ones.
+function moveEligibilitySubsetToReturned(order,candidates,mask,gross)
+  local selected={}
+  local bit=1
+  for _,candidate in ipairs(candidates) do
+    if math.floor(mask/bit) % 2 == 1 then
+      selected[candidate.position]=true
+    end
+    bit=bit*2
+  end
+  local kept={}
+  for _,position in ipairs(order.orderPositions or {}) do
+    if selected[position] then
+      table.insert(order.returnedPositions,position)
+    else
+      table.insert(kept,position)
+    end
+  end
+  order.orderPositions=kept
+  order.orderSum=(tonumber(order.orderSum) or 0)-gross
+end
+
+--- @function applyEligibilityWindowReturnFallback
+-- Business pages signal returned items only by the emptied eligibility
+-- block (no pop links). Reclassify the candidate subset that reconciles
+-- with the refund row; runs before getRefundFromDetails so gross-up and
+-- refund text derive from the reclassified positions.
+function applyEligibilityWindowReturnFallback(order,orderDetails)
+  if #(order.returnedPositions or {}) > 0 then
+    return
+  end
+  local refundCents=eligibilityFallbackRefundCents(orderDetails)
+  if refundCents <= 0 then
+    return
+  end
+  local candidates=eligibilityFallbackCandidates(order)
+  if candidates == nil then
+    return
+  end
+  local mask,gross=acceptedEligibilitySubset(order,candidates,refundCents)
+  if mask == nil then
+    return
+  end
+  moveEligibilitySubsetToReturned(order,candidates,mask,gross)
 end
 
 
@@ -4031,6 +4278,9 @@ function applyParsedOrderDetailsRoot(order, orderDetails, layout)
   order.summaryExtras=getSummaryExtrasFromDetails(orderDetails)
   if config.debug then
     debugOrderTotals(order)
+  end
+  if not order.unbilledCancel then
+    applyEligibilityWindowReturnFallback(order, orderDetails)
   end
   if not hadPositionsBeforeParse and orderHasPositions(order) then
     -- Empty/failed parse must not permanently block a later real position emit.
